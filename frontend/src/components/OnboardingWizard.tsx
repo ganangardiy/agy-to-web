@@ -22,7 +22,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({ onComplete }
   const [status, setStatus] = useState<SetupStatus | null>(null)
   const [checking, setChecking] = useState(true)
 
-  const [accessMode, setAccessMode] = useState<'local' | 'network'>('local')
+  const [accessMode, setAccessMode] = useState<'local' | 'network'>(() => {
+    const h = window.location.hostname
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' ? 'local' : 'network'
+  })
   const [port, setPort] = useState('8797')
   const [passcode, setPasscode] = useState('')
   const [confirmPasscode, setConfirmPasscode] = useState('')

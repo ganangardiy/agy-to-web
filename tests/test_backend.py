@@ -43,8 +43,18 @@ def test_config_rejects_non_localhost_without_auth(monkeypatch, tmp_path):
     monkeypatch.delenv("AUTH_PASSCODE_HASH", raising=False)
     monkeypatch.delenv("AUTH_PASSCODE", raising=False)
     monkeypatch.setenv("HOST", "0.0.0.0")
-    with pytest.raises(ValueError, match="wajib diisi"):
+    with pytest.raises(ValueError, match="without authentication"):
         WebConfig.from_env(str(env_file))
+
+
+def test_config_allows_first_run_setup_on_network_without_env(monkeypatch, tmp_path):
+    missing_env = tmp_path / ".env"
+    monkeypatch.delenv("AUTH_PASSCODE_HASH", raising=False)
+    monkeypatch.delenv("AUTH_PASSCODE", raising=False)
+    monkeypatch.delenv("HOST", raising=False)
+    cfg = WebConfig.from_env(str(missing_env))
+    assert cfg.setup_required is True
+    assert cfg.host == "0.0.0.0"
 
 
 def test_parse_conversations_output():
@@ -238,6 +248,8 @@ def test_web_onboarding_wizard_flow_and_lock(tmp_path: Path):
     client = TestClient(app)
 
     assert client.get("/api/auth/me").json()["setup_required"] is True
+    # Chat API is blocked until onboarding completes
+    assert client.get("/api/sessions").status_code == 403
 
     # Rejects network bind without passcode
     bad = client.post(

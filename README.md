@@ -58,9 +58,9 @@ cd agy-to-web
 ./scripts/run.sh
 ```
 
-Then open **http://127.0.0.1:8797** in your browser:
-1. The **Web Onboarding Wizard** will automatically appear on first run.
-2. Verify `agy` CLI & `agy server` status.
+Then open **http://127.0.0.1:8797** (or **http://\<server-ip\>:8797** on a remote/LAN/Tailscale host) in your browser:
+1. On first run (no `.env`), the server listens on `0.0.0.0:8797` in locked **Onboarding Mode** (all chat/session APIs stay blocked until setup completes).
+2. The **Web Onboarding Wizard** checks `agy` CLI & `agy server` status.
 3. Choose **Local Only** (`127.0.0.1`) or **LAN / Tailscale IP** (`0.0.0.0`), set your passcode, and click **Complete Setup**.
 
 *(Prefer terminal setup? Run `./scripts/setup.sh --cli` instead.)*

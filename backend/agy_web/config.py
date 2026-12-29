@@ -37,7 +37,7 @@ def project_root() -> Path:
 
 @dataclass
 class WebConfig:
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = 8797
     auth_passcode_hash: str = ""
     auth_passcode: str = ""
@@ -66,13 +66,14 @@ class WebConfig:
         env_exists = target_env.is_file()
         if env_exists:
             load_dotenv(dotenv_path=str(target_env), override=False)
-        else:
-            load_dotenv(override=False)
 
-        host = os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1"
-        port = int(os.getenv("PORT", "8797"))
         passcode_hash = os.getenv("AUTH_PASSCODE_HASH", "").strip()
         passcode = os.getenv("AUTH_PASSCODE", "").strip()
+        setup_required = (not env_exists) and (not passcode_hash) and (not passcode)
+
+        default_host = "0.0.0.0" if setup_required else "127.0.0.1"
+        host = os.getenv("HOST", default_host).strip() or default_host
+        port = int(os.getenv("PORT", "8797"))
         secret = os.getenv("AUTH_SECRET", "").strip() or secrets.token_hex(32)
         session_days = max(1, int(os.getenv("AUTH_SESSION_DAYS", "30")))
 
@@ -80,8 +81,6 @@ class WebConfig:
         if not static_dir:
             candidate = project_root() / "frontend" / "dist"
             static_dir = str(candidate)
-
-        setup_required = (not env_exists) and (not passcode_hash) and (not passcode)
 
         cfg = cls(
             host=host,
@@ -100,10 +99,10 @@ class WebConfig:
             setup_required=setup_required,
         )
 
-        if not cfg.is_localhost_only and not cfg.auth_enabled:
+        if not cfg.setup_required and not cfg.is_localhost_only and not cfg.auth_enabled:
             raise ValueError(
-                f"HOST={cfg.host} diekspos ke jaringan (bukan localhost), "
-                "sehingga AUTH_PASSCODE_HASH atau AUTH_PASSCODE wajib diisi di .env."
+                f"HOST={cfg.host} is exposed to the network without authentication. "
+                "Set AUTH_PASSCODE_HASH or AUTH_PASSCODE in .env."
             )
 
         return cfg

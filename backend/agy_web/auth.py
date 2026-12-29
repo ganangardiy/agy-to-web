@@ -111,6 +111,8 @@ def clear_session_cookie(response: Response) -> None:
 
 
 def is_request_authenticated(request: Request, config: WebConfig) -> bool:
+    if config.setup_required:
+        return False
     if not config.auth_enabled:
         return True
     cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -126,6 +128,11 @@ def is_request_authenticated(request: Request, config: WebConfig) -> bool:
 
 def require_auth(request: Request) -> None:
     config: WebConfig = request.app.state.config
+    if config.setup_required:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Initial web setup is required.",
+        )
     if not is_request_authenticated(request, config):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -134,6 +141,8 @@ def require_auth(request: Request) -> None:
 
 
 def is_websocket_authenticated(websocket: WebSocket, config: WebConfig) -> bool:
+    if config.setup_required:
+        return False
     if not config.auth_enabled:
         return True
     cookie_token = websocket.cookies.get(SESSION_COOKIE_NAME)

@@ -31,6 +31,6 @@ else
   echo "Installation complete!"
   echo "1. Make sure 'agy server start' is running."
   echo "2. Start the web server: ./scripts/run.sh"
-  echo "3. Open http://127.0.0.1:8797 to finish setup with the Web Onboarding Wizard."
+  echo "3. Open http://127.0.0.1:8797 (or http://<server-ip>:8797) to finish setup with the Web Onboarding Wizard."
   echo "   (Or run './scripts/setup.sh --cli' to configure via terminal.)"
 fi
