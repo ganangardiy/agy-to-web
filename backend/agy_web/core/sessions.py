@@ -10,6 +10,9 @@ from .cli_exec import run_agy_command
 _ROW_RE = re.compile(
     r"^([0-9a-fA-F-]{36})\s+([\d.]+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.*)$"
 )
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 _SESSIONS_TTL_SECONDS = 10.0
 _sessions_cache: tuple[float, list["ConversationInfo"]] = (0.0, [])
@@ -101,3 +104,28 @@ async def list_conversations(
         parsed = parse_conversations_output(stdout)
         _sessions_cache = (time.time(), parsed)
         return parsed
+
+
+def is_valid_conversation_id(conversation_id: str) -> bool:
+    return bool(_UUID_RE.match(conversation_id or ""))
+
+
+async def delete_conversation(conversation_id: str, agy_bin: str = "") -> str:
+    """Delete a saved conversation via `agy conversations clean --yes <id>`."""
+    global _sessions_cache
+    if not is_valid_conversation_id(conversation_id):
+        raise ValueError("Invalid conversation ID.")
+
+    rc, stdout, stderr = await run_agy_command(
+        agy_bin,
+        ["conversations", "clean", "--yes", conversation_id],
+        timeout=45.0,
+    )
+    output = (stdout + "\n" + stderr).strip()
+    if rc != 0:
+        raise RuntimeError(f"Failed to delete conversation (exit {rc}): {output}")
+
+    # Optimistically drop deleted session from cache and force refresh on next read
+    _, cached_items = _sessions_cache
+    _sessions_cache = (0.0, [c for c in cached_items if c.id != conversation_id])
+    return output

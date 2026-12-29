@@ -32,7 +32,7 @@ from ..config import WebConfig, detect_agy_bin, project_root
 from ..core.artifacts import list_artifacts, resolve_artifact_file
 from ..core.history import load_conversation_messages
 from ..core.runner import SessionRunnerManager
-from ..core.sessions import list_conversations
+from ..core.sessions import delete_conversation, is_valid_conversation_id, list_conversations
 from ..core.status import format_uptime, get_agy_server_status, get_agy_usage, list_agy_models
 from .ws import ConnectionManager
 
@@ -266,6 +266,27 @@ async def stop_session_turn(conversation_id: str, request: Request) -> dict[str,
     manager: SessionRunnerManager = request.app.state.runner_manager
     stopped = await manager.stop_session(conversation_id)
     return {"ok": True, "stopped": stopped}
+
+
+@router.delete("/api/sessions/{conversation_id}", dependencies=[Depends(require_auth)])
+async def delete_session_endpoint(conversation_id: str, request: Request) -> dict[str, Any]:
+    if not is_valid_conversation_id(conversation_id):
+        raise HTTPException(status_code=400, detail="Invalid conversation ID.")
+
+    config: WebConfig = request.app.state.config
+    manager: SessionRunnerManager = request.app.state.runner_manager
+    ws_hub: ConnectionManager = request.app.state.ws_hub
+
+    if manager.is_running(conversation_id):
+        await manager.stop_session(conversation_id)
+
+    try:
+        output = await delete_conversation(conversation_id, config.agy_bin)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    await ws_hub.broadcast({"type": "session.list_updated"})
+    return {"ok": True, "conversation_id": conversation_id, "output": output}
 
 
 @router.get("/api/sessions/{conversation_id}/artifacts", dependencies=[Depends(require_auth)])

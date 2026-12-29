@@ -100,6 +100,12 @@ export const api = {
       { method: 'POST' },
     ),
 
+  deleteSession: (conversationId: string) =>
+    apiFetch<{ ok: boolean; conversation_id: string }>(
+      `/api/sessions/${encodeURIComponent(conversationId)}`,
+      { method: 'DELETE' },
+    ),
+
   listArtifacts: (conversationId: string) =>
     apiFetch<{ conversation_id: string; artifacts: ArtifactItem[] }>(
       `/api/sessions/${encodeURIComponent(conversationId)}/artifacts`,

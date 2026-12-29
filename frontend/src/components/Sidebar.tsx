@@ -7,6 +7,10 @@ import {
   Sun,
   Moon,
   LogOut,
+  Trash2,
+  Check,
+  X,
+  Loader2,
 } from 'lucide-react'
 import type { SessionInfo } from '../types'
 
@@ -19,6 +23,7 @@ interface SidebarProps {
   darkMode: boolean
   authEnabled: boolean
   onSelectSession: (id: string) => void
+  onDeleteSession: (id: string) => Promise<void>
   onNewChat: () => void
   onRefresh: () => void
   onOpenStatus: () => void
@@ -50,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   darkMode,
   authEnabled,
   onSelectSession,
+  onDeleteSession,
   onNewChat,
   onOpenStatus,
   onToggleTheme,
@@ -58,6 +64,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
 }) => {
   const [query, setQuery] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const handleConfirmDelete = async (id: string) => {
+    setDeletingId(id)
+    try {
+      await onDeleteSession(id)
+    } finally {
+      setDeletingId(null)
+      setConfirmDeleteId(null)
+    }
+  }
 
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -161,26 +179,85 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="space-y-0.5">
                 {group.items.map((session) => {
                   const isActive = !isNewChat && activeId === session.id
+                  const isConfirming = confirmDeleteId === session.id
+                  const isDeleting = deletingId === session.id
+
+                  if (isConfirming) {
+                    return (
+                      <div
+                        key={session.id}
+                        className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-500/10 text-xs"
+                      >
+                        <span className="text-red-600 dark:text-red-400 truncate font-medium">
+                          Delete chat?
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleConfirmDelete(session.id)}
+                            title="Confirm delete"
+                            className="p-1 rounded bg-red-500 text-white hover:bg-red-600 disabled:opacity-50"
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Check className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteId(null)}
+                            title="Cancel"
+                            className="p-1 rounded text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  }
+
                   return (
-                    <button
+                    <div
                       key={session.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectSession(session.id)
-                        onCloseMobile()
-                      }}
-                      title={`${session.title} · ${session.modified}`}
-                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[13px] leading-snug transition-colors ${
+                      className={`group flex items-center gap-1 rounded-lg transition-colors ${
                         isActive
                           ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)] font-medium'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      {session.is_running && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-pulse shrink-0" />
-                      )}
-                      <span className="truncate flex-1">{session.title}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null)
+                          onSelectSession(session.id)
+                          onCloseMobile()
+                        }}
+                        title={`${session.title} · ${session.modified}`}
+                        className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left text-[13px] leading-snug"
+                      >
+                        {session.is_running && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-pulse shrink-0" />
+                        )}
+                        <span className="truncate flex-1">{session.title}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setConfirmDeleteId(session.id)
+                        }}
+                        title="Delete session"
+                        className={`mr-1 p-1 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-opacity shrink-0 ${
+                          isActive ? 'opacity-60 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )
                 })}
               </div>

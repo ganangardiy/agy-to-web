@@ -312,3 +312,25 @@ def test_sessions_single_flight_and_cache():
     assert len(results) == 5
     assert all(r[0].title == "Single Flight" for r in results)
     assert cached[0].title == "Single Flight"
+
+
+def test_delete_session_endpoint(tmp_path: Path):
+    cfg = WebConfig(
+        host="127.0.0.1",
+        port=8797,
+        brain_dir=str(tmp_path),
+        static_dir=str(tmp_path / "no-static"),
+        setup_required=False,
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # Rejects invalid UUID
+    assert client.delete("/api/sessions/not-a-uuid").status_code == 400
+
+    valid_id = "22222222-2222-2222-2222-222222222222"
+    with patch("agy_web.api.routes.delete_conversation", new=AsyncMock(return_value="Deleted 1 conversation")) as mock_del:
+        r = client.delete(f"/api/sessions/{valid_id}")
+        assert r.status_code == 200
+        assert r.json()["ok"] is True
+        mock_del.assert_awaited_once()

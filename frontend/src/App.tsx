@@ -414,6 +414,19 @@ export default function App() {
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev))
   }
 
+  const handleDeleteSession = async (id: string) => {
+    try {
+      await api.deleteSession(id)
+      localStorage.removeItem(draftKey(id))
+      setSessions((prev) => prev.filter((s) => s.id !== id))
+      if (activeIdRef.current === id) {
+        handleNewChat()
+      }
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to delete session')
+    }
+  }
+
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeId) ?? null,
     [sessions, activeId],
@@ -460,6 +473,7 @@ export default function App() {
           darkMode={darkMode}
           authEnabled={auth.auth_enabled}
           onSelectSession={handleSelectSession}
+          onDeleteSession={handleDeleteSession}
           onNewChat={handleNewChat}
           onRefresh={() => void fetchSessions()}
           onOpenStatus={() => setStatusOpen(true)}
@@ -486,6 +500,7 @@ export default function App() {
               darkMode={darkMode}
               authEnabled={auth.auth_enabled}
               onSelectSession={handleSelectSession}
+              onDeleteSession={handleDeleteSession}
               onNewChat={handleNewChat}
               onRefresh={() => void fetchSessions()}
               onOpenStatus={() => {
