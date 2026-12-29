@@ -1,0 +1,106 @@
+export interface AuthState {
+  authenticated: boolean
+  auth_enabled: boolean
+  default_cwd: string
+  setup_required?: boolean
+}
+
+export interface SetupStatus {
+  setup_required: boolean
+  agy_bin: string
+  agy_found: boolean
+  agy_server: {
+    running: boolean
+    exit_code: number
+    output: string
+  }
+  default_host: string
+  default_port: number
+  default_cwd: string
+}
+
+export interface SessionInfo {
+  id: string
+  size: string
+  modified: string
+  status: string
+  title: string
+  is_running: boolean
+}
+
+export interface ToolCallSummary {
+  name: string
+  summary: string
+  step_index: number
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  step_index: number
+  created_at: string
+  model?: string
+  thinking: string[]
+  tool_calls: ToolCallSummary[]
+}
+
+export interface LiveSnapshot {
+  text: string
+  thinking: string[]
+  tool_calls: ToolCallSummary[]
+  model: string
+  step_index: number
+}
+
+export interface MessagesResponse {
+  conversation_id: string
+  messages: ChatMessage[]
+  has_more: boolean
+  is_running: boolean
+  live_snapshot: LiveSnapshot | null
+}
+
+export interface ArtifactItem {
+  path: string
+  name: string
+  size: number
+  modified: number
+  kind: 'text' | 'image' | 'binary'
+}
+
+export interface StatusResponse {
+  pid: number
+  uptime: string
+  host: string
+  port: number
+  agy_bin: string
+  default_cwd: string
+  running_sessions: string[]
+  ws_clients: number
+  agy_server: {
+    running: boolean
+    exit_code: number
+    output: string
+  }
+}
+
+export interface UsageResponse {
+  ok: boolean
+  exit_code: number
+  output: string
+}
+
+export interface ModelInfo {
+  id: string
+  label: string
+}
+
+export type WsEvent =
+  | { type: 'connected'; running_ids: string[] }
+  | { type: 'pong' }
+  | { type: 'session.list_updated' }
+  | { type: 'turn.started'; conversation_id: string; prompt: string }
+  | { type: 'turn.update'; conversation_id: string; snapshot: LiveSnapshot }
+  | { type: 'turn.completed'; conversation_id: string; snapshot: LiveSnapshot; cancelled: boolean }
+  | { type: 'turn.error'; conversation_id: string; message: string }

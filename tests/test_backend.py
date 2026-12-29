@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agy_web.app import create_app
+from agy_web.auth import (
+    create_session_token,
+    hash_passcode,
+    verify_passcode,
+    verify_passcode_hash,
+    verify_session_token,
+)
+from agy_web.config import WebConfig
+from agy_web.core.artifacts import list_artifacts, resolve_artifact_file
+from agy_web.core.history import load_conversation_messages, parse_chat_messages
+from agy_web.core.sessions import ConversationInfo, parse_conversations_output
+from agy_web.core.status import parse_models_output
+
+
+def test_passcode_hash_and_session_token():
+    h = hash_passcode("super-secret-123")
+    assert h.startswith("pbkdf2_sha256$")
+    assert verify_passcode_hash("super-secret-123", h)
+    assert not verify_passcode_hash("wrong", h)
+
+    cfg = WebConfig(auth_passcode_hash=h, auth_secret="fixed-secret")
+    assert verify_passcode("super-secret-123", cfg)
+    assert not verify_passcode("wrong", cfg)
+
+    token = create_session_token(cfg)
+    assert verify_session_token(token, cfg)
+    assert not verify_session_token(token + "tamper", cfg)
+
+
+def test_config_rejects_non_localhost_without_auth(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("HOST=0.0.0.0\nPORT=8797\nAUTH_PASSCODE_HASH=\nAUTH_PASSCODE=\n")
+    monkeypatch.delenv("AUTH_PASSCODE_HASH", raising=False)
+    monkeypatch.delenv("AUTH_PASSCODE", raising=False)
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    with pytest.raises(ValueError, match="wajib diisi"):
+        WebConfig.from_env(str(env_file))
+
+
+def test_parse_conversations_output():
+    raw = (
+        "ID                                    SIZE      MODIFIED          STATUS  TITLE\n"
+        "11111111-1111-1111-1111-111111111111  12.4 KB   2026-12-28 08:00  idle    Old Session\n"
+        "22222222-2222-2222-2222-222222222222  45.0 KB   2026-12-29 09:15  active  agy to web\n"
+    )
+    items = parse_conversations_output(raw)
+    assert len(items) == 2
+    assert items[0].id == "22222222-2222-2222-2222-222222222222"
+    assert items[0].title == "agy to web"
+    assert items[1].id == "11111111-1111-1111-1111-111111111111"
+
+
+def test_parse_chat_messages_groups_thinking_tools_and_text():
+    entries = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": "<USER_REQUEST>\nHalo agy\n</USER_REQUEST>",
+            "created_at": "2026-12-29T02:00:00Z",
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "model": "gemini-4-neon-medium",
+            "thinking": "Checking files first.",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "/tmp/a.py"}}],
+            "created_at": "2026-12-29T02:00:01Z",
+        },
+        {
+            "step_index": 2,
+            "type": "GENERIC",
+            "source": "MODEL",
+            "content": "raw tool output",
+        },
+        {
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "model": "gemini-4-neon-medium",
+            "content": "Selesai dicek!",
+            "created_at": "2026-12-29T02:00:03Z",
+        },
+    ]
+    msgs = parse_chat_messages(entries)
+    assert len(msgs) == 2
+    assert msgs[0].role == "user"
+    assert msgs[0].text == "Halo agy"
+    assert msgs[1].role == "assistant"
+    assert msgs[1].text == "Selesai dicek!"
+    assert msgs[1].thinking == ["Checking files first."]
+    assert len(msgs[1].tool_calls) == 1
+    assert msgs[1].tool_calls[0].name == "read_file"
+    assert msgs[1].tool_calls[0].summary == "/tmp/a.py"
+
+
+def test_history_pagination_and_artifacts_safety(tmp_path: Path):
+    conv_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    logs_dir = tmp_path / conv_id / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True)
+    transcript = logs_dir / "transcript_full.jsonl"
+    lines = []
+    for i in range(6):
+        lines.append(
+            json.dumps(
+                {
+                    "step_index": i * 2,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": f"<USER_REQUEST>msg {i}</USER_REQUEST>",
+                }
+            )
+        )
+        lines.append(
+            json.dumps(
+                {
+                    "step_index": i * 2 + 1,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": f"reply {i}",
+                }
+            )
+        )
+    transcript.write_text("\n".join(lines), encoding="utf-8")
+
+    recent, has_more = load_conversation_messages(conv_id, limit=4, brain_dir=str(tmp_path))
+    assert len(recent) == 4
+    assert has_more is True
+    assert recent[0].text == "msg 4"
+
+    older, has_more2 = load_conversation_messages(
+        conv_id,
+        limit=4,
+        before_step=recent[0].step_index,
+        brain_dir=str(tmp_path),
+    )
+    assert len(older) == 4
+    assert has_more2 is True
+    assert older[-1].text == "reply 3"
+
+    # Artifacts listing and path traversal defense
+    (tmp_path / conv_id / "plan.md").write_text("# Plan", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("outside", encoding="utf-8")
+
+    artifacts = list_artifacts(conv_id, brain_dir=str(tmp_path))
+    assert len(artifacts) == 1
+    assert artifacts[0]["name"] == "plan.md"
+
+    assert resolve_artifact_file(conv_id, "plan.md", brain_dir=str(tmp_path)) is not None
+    assert resolve_artifact_file(conv_id, "../secret.txt", brain_dir=str(tmp_path)) is None
+
+
+def test_api_auth_sessions_and_websocket(tmp_path: Path):
+    cfg = WebConfig(
+        host="127.0.0.1",
+        port=8797,
+        auth_passcode_hash=hash_passcode("pass123"),
+        auth_secret="test-secret",
+        brain_dir=str(tmp_path),
+        static_dir=str(tmp_path / "no-static"),
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # Unauthenticated check
+    r = client.get("/api/auth/me")
+    assert r.status_code == 200
+    assert r.json()["authenticated"] is False
+
+    assert client.get("/api/sessions").status_code == 401
+
+    # Wrong login
+    assert client.post("/api/auth/login", json={"passcode": "bad"}).status_code == 401
+
+    # Valid login sets cookie
+    r = client.post("/api/auth/login", json={"passcode": "pass123"})
+    assert r.status_code == 200
+    assert client.get("/api/auth/me").json()["authenticated"] is True
+
+    fake_sessions = [
+        ConversationInfo(
+            id="22222222-2222-2222-2222-222222222222",
+            size="10 KB",
+            modified="2026-12-29 09:00",
+            status="active",
+            title="Test Session",
+        )
+    ]
+    with patch("agy_web.api.routes.list_conversations", new=AsyncMock(return_value=fake_sessions)):
+        r = client.get("/api/sessions")
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["sessions"]) == 1
+        assert body["sessions"][0]["title"] == "Test Session"
+
+    # WebSocket authenticated via cookie
+    with client.websocket_connect("/ws") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "connected"
+        ws.send_text("ping")
+        assert ws.receive_json() == {"type": "pong"}
+
+
+def test_parse_models_output():
+    raw = (
+        "\r⠋ Fetching available models...\r"
+        "gemini-4-neon-medium          Gemini Neon (Medium)\n"
+        "claude-sonnet-5-5-high        Claude Sonnet 5.5 (High)\n"
+    )
+    models = parse_models_output(raw)
+    assert len(models) == 2
+    assert models[0] == {"id": "gemini-4-neon-medium", "label": "Gemini Neon (Medium)"}
+    assert models[1] == {"id": "claude-sonnet-5-5-high", "label": "Claude Sonnet 5.5 (High)"}
+
+
+def test_web_onboarding_wizard_flow_and_lock(tmp_path: Path):
+    env_file = tmp_path / ".env"
+    cfg = WebConfig(
+        host="127.0.0.1",
+        port=8797,
+        brain_dir=str(tmp_path),
+        static_dir=str(tmp_path / "no-static"),
+        env_file_path=str(env_file),
+        setup_required=True,
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    assert client.get("/api/auth/me").json()["setup_required"] is True
+
+    # Rejects network bind without passcode
+    bad = client.post(
+        "/api/setup/complete",
+        json={"host": "0.0.0.0", "port": 8797, "passcode": "", "cwd": "~"},
+    )
+    assert bad.status_code == 400
+
+    # Succeeds with passcode, writes .env, signs in, and locks setup endpoint
+    ok = client.post(
+        "/api/setup/complete",
+        json={"host": "127.0.0.1", "port": 8797, "passcode": "mysecret", "cwd": "~"},
+    )
+    assert ok.status_code == 200
+    assert env_file.is_file()
+    assert "AUTH_PASSCODE_HASH=pbkdf2_sha256$" in env_file.read_text(encoding="utf-8")
+
+    me = client.get("/api/auth/me").json()
+    assert me["setup_required"] is False
+    assert me["authenticated"] is True
+
+    # Setup endpoints are now permanently locked
+    assert client.get("/api/setup/status").status_code == 403
+    assert client.post("/api/setup/complete", json={"host": "127.0.0.1", "port": 8797, "passcode": "x", "cwd": "~"}).status_code == 403

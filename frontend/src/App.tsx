@@ -1,0 +1,688 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  PanelLeftOpen,
+  FileCode2,
+  RefreshCw,
+  Copy,
+  Check,
+  Sparkles,
+  Loader2,
+  AlertCircle,
+} from 'lucide-react'
+import { api, buildWsUrl } from './api/client'
+import type {
+  ArtifactItem,
+  AuthState,
+  ChatMessage,
+  LiveSnapshot,
+  ModelInfo,
+  SessionInfo,
+  WsEvent,
+} from './types'
+import { LoginScreen } from './components/LoginScreen'
+import { OnboardingWizard } from './components/OnboardingWizard'
+import { Sidebar } from './components/Sidebar'
+import { MessageBubble, LiveAssistantBubble } from './components/MessageBubble'
+import { Composer } from './components/Composer'
+import { ArtifactsDrawer } from './components/ArtifactsDrawer'
+import { StatusDrawer } from './components/StatusDrawer'
+
+function getInitialConvFromHash(): string | null {
+  const match = /^#conv=([0-9a-fA-F-]+)$/.exec(window.location.hash)
+  return match ? match[1] : null
+}
+
+function draftKey(convId: string | null): string {
+  return `agy_web_draft:${convId || '__new__'}`
+}
+
+export default function App() {
+  const [auth, setAuth] = useState<AuthState | null>(null)
+  const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [sessionsLoading, setSessionsLoading] = useState(false)
+
+  const [activeId, setActiveId] = useState<string | null>(getInitialConvFromHash)
+  const [isNewChat, setIsNewChat] = useState<boolean>(() => !getInitialConvFromHash())
+
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [messagesLoading, setMessagesLoading] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+
+  const [runningMap, setRunningMap] = useState<Record<string, boolean>>({})
+  const [liveSnapshots, setLiveSnapshots] = useState<Record<string, LiveSnapshot | null>>({})
+  const [turnError, setTurnError] = useState<string>('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const [draft, setDraft] = useState<string>(() => localStorage.getItem(draftKey(getInitialConvFromHash())) || '')
+  const [newChatCwd, setNewChatCwd] = useState<string>('~')
+  const [models, setModels] = useState<ModelInfo[]>([])
+  const [selectedModel, setSelectedModel] = useState<string>(() => localStorage.getItem('agy_web_model') || '')
+
+  const [artifacts, setArtifacts] = useState<ArtifactItem[]>([])
+  const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [statusOpen, setStatusOpen] = useState(false)
+
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true)
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const [wsConnected, setWsConnected] = useState(false)
+  const [copiedId, setCopiedId] = useState(false)
+
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('agy_web_theme_v2')
+    return saved ? saved === 'dark' : false
+  })
+
+  const activeIdRef = useRef<string | null>(activeId)
+  activeIdRef.current = activeId
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const chatScrollRef = useRef<HTMLDivElement | null>(null)
+  const shouldAutoScrollRef = useRef(true)
+
+  // Apply theme class
+  useEffect(() => {
+    const root = document.documentElement
+    if (darkMode) {
+      root.classList.add('dark')
+    } else {
+      root.classList.remove('dark')
+    }
+    localStorage.setItem('agy_web_theme_v2', darkMode ? 'dark' : 'light')
+  }, [darkMode])
+
+  // Persist draft per session
+  useEffect(() => {
+    const key = draftKey(isNewChat ? null : activeId)
+    if (draft) {
+      localStorage.setItem(key, draft)
+    } else {
+      localStorage.removeItem(key)
+    }
+  }, [draft, activeId, isNewChat])
+
+  const loadAuth = useCallback(async () => {
+    try {
+      const data = await api.authMe()
+      setAuth(data)
+      if (data.default_cwd) {
+        setNewChatCwd(data.default_cwd)
+      }
+    } catch {
+      setAuth({ authenticated: false, auth_enabled: true, default_cwd: '~' })
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadAuth()
+  }, [loadAuth])
+
+  const fetchSessions = useCallback(async () => {
+    setSessionsLoading(true)
+    try {
+      const data = await api.listSessions()
+      setSessions(data.sessions)
+      const nextRunning: Record<string, boolean> = {}
+      for (const id of data.running_ids) {
+        nextRunning[id] = true
+      }
+      setRunningMap(nextRunning)
+    } catch (err) {
+      console.error('Failed to fetch sessions', err)
+    } finally {
+      setSessionsLoading(false)
+    }
+  }, [])
+
+  const fetchArtifacts = useCallback(async (convId: string) => {
+    try {
+      const data = await api.listArtifacts(convId)
+      setArtifacts(data.artifacts)
+    } catch {
+      setArtifacts([])
+    }
+  }, [])
+
+  const fetchMessages = useCallback(async (convId: string) => {
+    setMessagesLoading(true)
+    setTurnError('')
+    try {
+      const data = await api.getMessages(convId)
+      if (activeIdRef.current !== convId) return
+      setMessages(data.messages)
+      setHasMore(data.has_more)
+      setRunningMap((prev) => ({ ...prev, [convId]: data.is_running }))
+      if (data.live_snapshot) {
+        setLiveSnapshots((prev) => ({ ...prev, [convId]: data.live_snapshot }))
+      }
+      shouldAutoScrollRef.current = true
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to load history')
+    } finally {
+      setMessagesLoading(false)
+    }
+  }, [])
+
+  // Initial load once authenticated
+  useEffect(() => {
+    if (!auth?.authenticated) return
+    void fetchSessions()
+    void api.listModels().then((res) => setModels(res.models)).catch(() => {})
+  }, [auth?.authenticated, fetchSessions])
+
+  useEffect(() => {
+    if (selectedModel) {
+      localStorage.setItem('agy_web_model', selectedModel)
+    } else {
+      localStorage.removeItem('agy_web_model')
+    }
+  }, [selectedModel])
+
+  // Load messages + artifacts when activeId changes
+  useEffect(() => {
+    if (!auth?.authenticated || isNewChat || !activeId) return
+    window.history.replaceState(null, '', `#conv=${activeId}`)
+    void fetchMessages(activeId)
+    void fetchArtifacts(activeId)
+  }, [auth?.authenticated, activeId, isNewChat, fetchMessages, fetchArtifacts])
+
+  // WebSocket live connection with auto-reconnect
+  useEffect(() => {
+    if (!auth?.authenticated) return
+
+    let ws: WebSocket | null = null
+    let reconnectTimer: number | null = null
+    let pingTimer: number | null = null
+    let closedByEffect = false
+
+    const connect = () => {
+      if (closedByEffect) return
+      ws = new WebSocket(buildWsUrl())
+
+      ws.onopen = () => {
+        setWsConnected(true)
+        pingTimer = window.setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send('ping')
+          }
+        }, 25000)
+      }
+
+      ws.onmessage = (ev) => {
+        let event: WsEvent
+        try {
+          event = JSON.parse(ev.data)
+        } catch {
+          return
+        }
+
+        if (event.type === 'connected') {
+          const map: Record<string, boolean> = {}
+          for (const id of event.running_ids) map[id] = true
+          setRunningMap(map)
+        } else if (event.type === 'session.list_updated') {
+          void fetchSessions()
+        } else if (event.type === 'turn.started') {
+          const cid = event.conversation_id
+          setRunningMap((prev) => ({ ...prev, [cid]: true }))
+          setLiveSnapshots((prev) => ({
+            ...prev,
+            [cid]: { text: '', thinking: [], tool_calls: [], model: '', step_index: -1 },
+          }))
+          if (activeIdRef.current === cid) {
+            setTurnError('')
+            setMessages((prev) => {
+              const alreadyAtEnd = prev[prev.length - 1]?.role === 'user' && prev[prev.length - 1]?.text === event.prompt
+              if (alreadyAtEnd) return prev
+              return [
+                ...prev,
+                {
+                  id: `optimistic-${Date.now()}`,
+                  role: 'user',
+                  text: event.prompt,
+                  step_index: (prev[prev.length - 1]?.step_index ?? 0) + 1,
+                  created_at: new Date().toISOString(),
+                  thinking: [],
+                  tool_calls: [],
+                },
+              ]
+            })
+          }
+        } else if (event.type === 'turn.update') {
+          const cid = event.conversation_id
+          setRunningMap((prev) => ({ ...prev, [cid]: true }))
+          setLiveSnapshots((prev) => ({ ...prev, [cid]: event.snapshot }))
+        } else if (event.type === 'turn.completed') {
+          const cid = event.conversation_id
+          setRunningMap((prev) => ({ ...prev, [cid]: false }))
+          setLiveSnapshots((prev) => {
+            const copy = { ...prev }
+            delete copy[cid]
+            return copy
+          })
+          if (activeIdRef.current === cid) {
+            void fetchMessages(cid)
+            void fetchArtifacts(cid)
+          }
+          if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+            new Notification('Agy to Web', {
+              body: event.cancelled ? 'Turn stopped.' : 'Agy finished responding.',
+            })
+          }
+        } else if (event.type === 'turn.error') {
+          const cid = event.conversation_id
+          setRunningMap((prev) => ({ ...prev, [cid]: false }))
+          setLiveSnapshots((prev) => {
+            const copy = { ...prev }
+            delete copy[cid]
+            return copy
+          })
+          if (activeIdRef.current === cid) {
+            setTurnError(event.message)
+          }
+        }
+      }
+
+      ws.onclose = () => {
+        setWsConnected(false)
+        if (pingTimer !== null) clearInterval(pingTimer)
+        if (!closedByEffect) {
+          reconnectTimer = window.setTimeout(connect, 2500)
+        }
+      }
+
+      ws.onerror = () => {
+        ws?.close()
+      }
+    }
+
+    connect()
+
+    return () => {
+      closedByEffect = true
+      if (pingTimer !== null) clearInterval(pingTimer)
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+      ws?.close()
+    }
+  }, [auth?.authenticated, fetchSessions, fetchMessages, fetchArtifacts])
+
+  // Auto-scroll chat to bottom when near bottom
+  const activeSnapshot = activeId ? liveSnapshots[activeId] ?? null : null
+  const activeIsRunning = Boolean(activeId && runningMap[activeId])
+
+  useEffect(() => {
+    if (shouldAutoScrollRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [messages.length, activeSnapshot?.text, activeSnapshot?.tool_calls?.length, activeIsRunning])
+
+  const handleScroll = () => {
+    const el = chatScrollRef.current
+    if (!el) return
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    shouldAutoScrollRef.current = distanceFromBottom < 140
+  }
+
+  const handleSelectSession = (id: string) => {
+    setIsNewChat(false)
+    setActiveId(id)
+    setDraft(localStorage.getItem(draftKey(id)) || '')
+    setTurnError('')
+  }
+
+  const handleNewChat = () => {
+    setIsNewChat(true)
+    setActiveId(null)
+    setMessages([])
+    setHasMore(false)
+    setArtifacts([])
+    setTurnError('')
+    setDraft(localStorage.getItem(draftKey(null)) || '')
+    window.history.replaceState(null, '', '#')
+  }
+
+  const handleLoadOlder = async () => {
+    if (!activeId || loadingOlder || messages.length === 0) return
+    setLoadingOlder(true)
+    try {
+      const oldestStep = messages[0].step_index
+      const data = await api.getMessages(activeId, { limit: 60, beforeStep: oldestStep })
+      shouldAutoScrollRef.current = false
+      setMessages((prev) => [...data.messages, ...prev])
+      setHasMore(data.has_more)
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to load older messages')
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  const handleSend = async () => {
+    const text = draft.trim()
+    if (!text || submitting) return
+
+    if ('Notification' in window && Notification.permission === 'default') {
+      void Notification.requestPermission().catch(() => {})
+    }
+
+    setSubmitting(true)
+    setTurnError('')
+    shouldAutoScrollRef.current = true
+
+    try {
+      if (isNewChat || !activeId) {
+        const res = await api.createSession(text, newChatCwd, selectedModel || undefined)
+        setDraft('')
+        localStorage.removeItem(draftKey(null))
+        setIsNewChat(false)
+        setActiveId(res.conversation_id)
+        setRunningMap((prev) => ({ ...prev, [res.conversation_id]: true }))
+        setMessages([
+          {
+            id: `optimistic-${Date.now()}`,
+            role: 'user',
+            text,
+            step_index: 0,
+            created_at: new Date().toISOString(),
+            thinking: [],
+            tool_calls: [],
+          },
+        ])
+        void fetchSessions()
+      } else {
+        await api.sendMessage(activeId, text, undefined, selectedModel || undefined)
+        setDraft('')
+        localStorage.removeItem(draftKey(activeId))
+      }
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to send message')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleStop = async () => {
+    if (!activeId) return
+    try {
+      await api.stopSession(activeId)
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to stop turn')
+    }
+  }
+
+  const handleLogout = async () => {
+    await api.logout()
+    setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev))
+  }
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeId) ?? null,
+    [sessions, activeId],
+  )
+
+  const handleCopyConvId = async () => {
+    if (!activeId) return
+    try {
+      await navigator.clipboard.writeText(activeId)
+      setCopiedId(true)
+      setTimeout(() => setCopiedId(false), 1500)
+    } catch {
+      // ignore
+    }
+  }
+
+  if (auth === null) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-muted)] text-sm gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-[#d97757]" />
+        <span>Loading Agy to Web...</span>
+      </div>
+    )
+  }
+
+  if (auth.setup_required) {
+    return <OnboardingWizard onComplete={() => void loadAuth()} />
+  }
+
+  if (!auth.authenticated) {
+    return <LoginScreen onSuccess={() => void loadAuth()} />
+  }
+
+  return (
+    <div className="h-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Desktop Sidebar */}
+      <div className={`hidden md:block shrink-0 transition-all duration-200 ${desktopSidebarOpen ? 'w-[264px]' : 'w-0 overflow-hidden'}`}>
+        <Sidebar
+          sessions={sessions}
+          activeId={activeId}
+          isNewChat={isNewChat}
+          loading={sessionsLoading}
+          wsConnected={wsConnected}
+          darkMode={darkMode}
+          authEnabled={auth.auth_enabled}
+          onSelectSession={handleSelectSession}
+          onNewChat={handleNewChat}
+          onRefresh={() => void fetchSessions()}
+          onOpenStatus={() => setStatusOpen(true)}
+          onToggleTheme={() => setDarkMode((v) => !v)}
+          onLogout={() => void handleLogout()}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+          onCollapseDesktop={() => setDesktopSidebarOpen(false)}
+        />
+      </div>
+
+      {/* Mobile Sidebar Overlay */}
+      {mobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 md:hidden flex bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setMobileSidebarOpen(false)}
+        >
+          <div className="h-full" onClick={(e) => e.stopPropagation()}>
+            <Sidebar
+              sessions={sessions}
+              activeId={activeId}
+              isNewChat={isNewChat}
+              loading={sessionsLoading}
+              wsConnected={wsConnected}
+              darkMode={darkMode}
+              authEnabled={auth.auth_enabled}
+              onSelectSession={handleSelectSession}
+              onNewChat={handleNewChat}
+              onRefresh={() => void fetchSessions()}
+              onOpenStatus={() => {
+                setMobileSidebarOpen(false)
+                setStatusOpen(true)
+              }}
+              onToggleTheme={() => setDarkMode((v) => !v)}
+              onLogout={() => void handleLogout()}
+              onCloseMobile={() => setMobileSidebarOpen(false)}
+              onCollapseDesktop={() => setMobileSidebarOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Main Chat Column (Right Side) */}
+      <main className="flex-1 flex flex-col min-w-0 h-full">
+        {/* Minimal Top Header */}
+        <header className="h-12 shrink-0 flex items-center justify-between gap-3 px-3 sm:px-5 bg-[var(--bg-canvas)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="md:hidden p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              title="Open sidebar"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+
+            {!desktopSidebarOpen && (
+              <button
+                type="button"
+                onClick={() => setDesktopSidebarOpen(true)}
+                className="hidden md:inline-flex p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                title="Open sidebar"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            )}
+
+            {!isNewChat && (
+              <div className="flex items-center gap-2 min-w-0 group">
+                <h1 className="text-sm font-medium truncate text-[var(--text-primary)]">
+                  {activeSession?.title || (activeId ? activeId.slice(0, 8) : '')}
+                </h1>
+                {activeIsRunning && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-pulse shrink-0" />
+                )}
+                {activeId && (
+                  <button
+                    type="button"
+                    onClick={handleCopyConvId}
+                    className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity"
+                    title={`Copy ID: ${activeId}`}
+                  >
+                    {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {!isNewChat && activeId && (
+            <div className="flex items-center gap-1 shrink-0">
+              {artifacts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setArtifactsOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-[#d97757]" />
+                  <span>{artifacts.length}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void fetchMessages(activeId)
+                  void fetchArtifacts(activeId)
+                }}
+                title="Refresh"
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${messagesLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Body: New Chat Centered Landing OR Active Chat Transcript */}
+        {isNewChat ? (
+          <div className="flex-1 flex flex-col items-center justify-center px-4 pb-20">
+            <div className="w-full max-w-[720px] flex flex-col items-center">
+              <div className="flex items-center gap-2.5 mb-7">
+                <Sparkles className="w-6 h-6 text-[#d97757]" />
+                <h2 className="font-serif text-2xl sm:text-3xl font-normal tracking-tight text-[var(--text-primary)]">
+                  What can I help you with?
+                </h2>
+              </div>
+
+              {turnError && (
+                <div className="w-full mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="whitespace-pre-wrap">{turnError}</span>
+                </div>
+              )}
+
+              <Composer
+                value={draft}
+                onChange={setDraft}
+                onSend={() => void handleSend()}
+                onStop={() => void handleStop()}
+                isRunning={false}
+                disabled={submitting}
+                placeholder="How can I help you today?"
+                showCwd
+                cwd={newChatCwd}
+                onCwdChange={setNewChatCwd}
+                models={models}
+                selectedModel={selectedModel}
+                onSelectModel={setSelectedModel}
+              />
+            </div>
+          </div>
+        ) : (
+          <>
+            <div
+              ref={chatScrollRef}
+              onScroll={handleScroll}
+              className="flex-1 overflow-y-auto px-4 sm:px-6 py-2"
+            >
+              <div className="max-w-[720px] mx-auto">
+                {hasMore && (
+                  <div className="flex justify-center pb-4">
+                    <button
+                      type="button"
+                      onClick={() => void handleLoadOlder()}
+                      disabled={loadingOlder}
+                      className="px-3.5 py-1.5 rounded-full text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] transition-colors"
+                    >
+                      {loadingOlder ? 'Loading...' : 'Load older messages'}
+                    </button>
+                  </div>
+                )}
+
+                {messagesLoading && messages.length === 0 ? (
+                  <div className="py-16 flex items-center justify-center gap-2 text-sm text-[var(--text-muted)]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#d97757]" />
+                    <span>Loading conversation...</span>
+                  </div>
+                ) : messages.length === 0 && !activeIsRunning ? (
+                  <div className="py-16 text-center text-sm text-[var(--text-muted)]">
+                    No messages in this session yet. Send a message below to get started.
+                  </div>
+                ) : (
+                  messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
+                )}
+
+                {activeIsRunning && <LiveAssistantBubble snapshot={activeSnapshot} />}
+
+                {turnError && (
+                  <div className="my-3 p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="whitespace-pre-wrap">{turnError}</span>
+                  </div>
+                )}
+
+                <div ref={bottomRef} className="h-4" />
+              </div>
+            </div>
+
+            <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
+              <Composer
+                value={draft}
+                onChange={setDraft}
+                onSend={() => void handleSend()}
+                onStop={() => void handleStop()}
+                isRunning={activeIsRunning}
+                disabled={submitting}
+                models={models}
+                selectedModel={selectedModel}
+                onSelectModel={setSelectedModel}
+              />
+            </div>
+          </>
+        )}
+      </main>
+
+      <ArtifactsDrawer
+        open={artifactsOpen}
+        conversationId={activeId}
+        artifacts={artifacts}
+        onRefresh={() => activeId && void fetchArtifacts(activeId)}
+        onClose={() => setArtifactsOpen(false)}
+      />
+
+      <StatusDrawer open={statusOpen} onClose={() => setStatusOpen(false)} />
+    </div>
+  )
+}
