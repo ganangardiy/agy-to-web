@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict, dataclass
 
 from .cli_exec import run_agy_command
+from .history import resolve_transcript_path
 
 _ROW_RE = re.compile(
     r"^([0-9a-fA-F-]{36})\s+([\d.]+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.*)$"
@@ -72,38 +73,54 @@ def parse_conversations_output(raw: str) -> list[ConversationInfo]:
 async def list_conversations(
     agy_bin: str = "",
     force_refresh: bool = False,
+    brain_dir: str = "~/.gemini/antigravity-cli/brain",
+    include_empty_untitled: bool = False,
+    running_ids: set[str] | None = None,
 ) -> list[ConversationInfo]:
     """
     Run `agy conversations list --limit 0 --sort age` with single-flight locking,
     short TTL caching, and stale-cache fallback on timeout/error.
+    Empty ghost `(untitled)` sessions with no transcript are filtered out by default.
     """
     global _sessions_cache
     now = time.time()
     cached_at, cached_items = _sessions_cache
     if not force_refresh and cached_items and (now - cached_at) < _SESSIONS_TTL_SECONDS:
-        return cached_items
+        items = cached_items
+    else:
+        async with _get_lock():
+            # Double-check cache after acquiring single-flight lock
+            now = time.time()
+            cached_at, cached_items = _sessions_cache
+            if not force_refresh and cached_items and (now - cached_at) < _SESSIONS_TTL_SECONDS:
+                items = cached_items
+            else:
+                rc, stdout, stderr = await run_agy_command(
+                    agy_bin,
+                    ["conversations", "list", "--limit", "0", "--sort", "age"],
+                    timeout=45.0,
+                    clean_ansi=False,
+                )
+                if rc != 0:
+                    if cached_items:
+                        items = cached_items
+                    else:
+                        raise RuntimeError(f"agy conversations list failed (exit {rc}): {stderr.strip()}")
+                else:
+                    items = parse_conversations_output(stdout)
+                    _sessions_cache = (time.time(), items)
 
-    async with _get_lock():
-        # Double-check cache after acquiring single-flight lock
-        now = time.time()
-        cached_at, cached_items = _sessions_cache
-        if not force_refresh and cached_items and (now - cached_at) < _SESSIONS_TTL_SECONDS:
-            return cached_items
+    if include_empty_untitled:
+        return items
 
-        rc, stdout, stderr = await run_agy_command(
-            agy_bin,
-            ["conversations", "list", "--limit", "0", "--sort", "age"],
-            timeout=45.0,
-            clean_ansi=False,
-        )
-        if rc != 0:
-            if cached_items:
-                return cached_items
-            raise RuntimeError(f"agy conversations list failed (exit {rc}): {stderr.strip()}")
-
-        parsed = parse_conversations_output(stdout)
-        _sessions_cache = (time.time(), parsed)
-        return parsed
+    active_runs = running_ids or set()
+    return [
+        c
+        for c in items
+        if c.title.lower() != "(untitled)"
+        or c.id in active_runs
+        or resolve_transcript_path(c.id, brain_dir) is not None
+    ]
 
 
 def is_valid_conversation_id(conversation_id: str) -> bool:

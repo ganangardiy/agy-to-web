@@ -188,12 +188,17 @@ async def auth_logout(response: Response) -> dict[str, Any]:
 async def get_sessions(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
     config: WebConfig = request.app.state.config
     manager: SessionRunnerManager = request.app.state.runner_manager
+    running_set = set(manager.running_conversation_ids())
     try:
-        items = await list_conversations(config.agy_bin, force_refresh=refresh)
+        items = await list_conversations(
+            config.agy_bin,
+            force_refresh=refresh,
+            brain_dir=config.brain_dir,
+            running_ids=running_set,
+        )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    running_set = set(manager.running_conversation_ids())
     return {
         "sessions": [item.to_dict(is_running=(item.id in running_set)) for item in items],
         "running_ids": list(running_set),

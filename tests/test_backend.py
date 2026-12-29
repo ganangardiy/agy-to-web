@@ -334,3 +334,35 @@ def test_delete_session_endpoint(tmp_path: Path):
         assert r.status_code == 200
         assert r.json()["ok"] is True
         mock_del.assert_awaited_once()
+
+
+def test_list_conversations_hides_empty_untitled_ghosts(tmp_path: Path):
+    import asyncio
+    from agy_web.core import sessions as sess_mod
+
+    ghost_id = "11111111-1111-1111-1111-111111111111"
+    real_untitled_id = "22222222-2222-2222-2222-222222222222"
+    named_id = "33333333-3333-3333-3333-333333333333"
+
+    # Only real_untitled_id has a transcript
+    logs_dir = tmp_path / real_untitled_id / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True)
+    (logs_dir / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
+
+    raw = (
+        f"{ghost_id}  416.0 KB  2026-12-29 16:05  active  (untitled)\n"
+        f"{real_untitled_id}  1.2 MB  2026-12-29 16:04  idle    (untitled)\n"
+        f"{named_id}  7.8 MB  2026-12-29 16:03  active  agy to web\n"
+    )
+    sess_mod._sessions_cache = (0.0, [])
+
+    async def fake_run(_bin, _args, **_kwargs):
+        return 0, raw, ""
+
+    with patch.object(sess_mod, "run_agy_command", side_effect=fake_run):
+        items = asyncio.run(sess_mod.list_conversations(brain_dir=str(tmp_path)))
+
+    ids = [c.id for c in items]
+    assert ghost_id not in ids
+    assert real_untitled_id in ids
+    assert named_id in ids
