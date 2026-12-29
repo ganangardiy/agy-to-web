@@ -86,6 +86,39 @@ def resolve_transcript_path(
     return None
 
 
+def first_user_message_preview(
+    conversation_id: str,
+    brain_dir: str = "~/.gemini/antigravity-cli/brain",
+    max_len: int = 60,
+) -> Optional[str]:
+    """Return a short single-line preview of the first explicit user prompt, or None if none exists."""
+    path = resolve_transcript_path(conversation_id, brain_dir)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or '"USER_INPUT"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if entry.get("type") == "USER_INPUT" and entry.get("source") == "USER_EXPLICIT":
+                    content = entry.get("content")
+                    if isinstance(content, str):
+                        text = extract_user_text(content)
+                        first_line = " ".join(text.split())
+                        if first_line:
+                            if len(first_line) > max_len:
+                                return first_line[: max_len - 1].rstrip() + "…"
+                            return first_line
+    except OSError:
+        return None
+    return None
+
+
 def read_transcript_entries(path: Optional[str]) -> list[dict[str, Any]]:
     if not path or not os.path.isfile(path):
         return []

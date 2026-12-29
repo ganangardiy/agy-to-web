@@ -340,17 +340,37 @@ def test_list_conversations_hides_empty_untitled_ghosts(tmp_path: Path):
     import asyncio
     from agy_web.core import sessions as sess_mod
 
-    ghost_id = "11111111-1111-1111-1111-111111111111"
+    ghost_no_file = "11111111-1111-1111-1111-111111111111"
+    ghost_empty_transcript = "44444444-4444-4444-4444-444444444444"
     real_untitled_id = "22222222-2222-2222-2222-222222222222"
     named_id = "33333333-3333-3333-3333-333333333333"
 
-    # Only real_untitled_id has a transcript
+    # Ghost with transcript file but no USER_EXPLICIT message (e.g., subagent / empty)
+    empty_logs = tmp_path / ghost_empty_transcript / ".system_generated" / "logs"
+    empty_logs.mkdir(parents=True)
+    (empty_logs / "transcript_full.jsonl").write_text(
+        json.dumps({"type": "GENERIC", "source": "SYSTEM", "content": "init"}) + "\n",
+        encoding="utf-8",
+    )
+
+    # Real untitled session with an explicit user message gets preview as title
     logs_dir = tmp_path / real_untitled_id / ".system_generated" / "logs"
     logs_dir.mkdir(parents=True)
-    (logs_dir / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
+    (logs_dir / "transcript_full.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>Check docker compose logs</USER_REQUEST>",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     raw = (
-        f"{ghost_id}  416.0 KB  2026-12-29 16:05  active  (untitled)\n"
+        f"{ghost_no_file}  416.0 KB  2026-12-29 16:05  active  (untitled)\n"
+        f"{ghost_empty_transcript}  420.0 KB  2026-12-29 16:05  idle    (untitled)\n"
         f"{real_untitled_id}  1.2 MB  2026-12-29 16:04  idle    (untitled)\n"
         f"{named_id}  7.8 MB  2026-12-29 16:03  active  agy to web\n"
     )
@@ -362,10 +382,12 @@ def test_list_conversations_hides_empty_untitled_ghosts(tmp_path: Path):
     with patch.object(sess_mod, "run_agy_command", side_effect=fake_run):
         items = asyncio.run(sess_mod.list_conversations(brain_dir=str(tmp_path)))
 
-    ids = [c.id for c in items]
-    assert ghost_id not in ids
-    assert real_untitled_id in ids
-    assert named_id in ids
+    by_id = {c.id: c for c in items}
+    assert ghost_no_file not in by_id
+    assert ghost_empty_transcript not in by_id
+    assert real_untitled_id in by_id
+    assert by_id[real_untitled_id].title == "Check docker compose logs"
+    assert named_id in by_id
 
 
 def test_server_control_endpoint(tmp_path: Path):

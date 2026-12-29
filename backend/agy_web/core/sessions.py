@@ -6,7 +6,7 @@ import time
 from dataclasses import asdict, dataclass
 
 from .cli_exec import run_agy_command
-from .history import resolve_transcript_path
+from .history import first_user_message_preview
 
 _ROW_RE = re.compile(
     r"^([0-9a-fA-F-]{36})\s+([\d.]+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.*)$"
@@ -114,13 +114,35 @@ async def list_conversations(
         return items
 
     active_runs = running_ids or set()
-    return [
-        c
-        for c in items
-        if c.title.lower() != "(untitled)"
-        or c.id in active_runs
-        or resolve_transcript_path(c.id, brain_dir) is not None
-    ]
+    cleaned: list[ConversationInfo] = []
+    for c in items:
+        is_untitled = c.title.strip().lower() in ("", "(untitled)", "untitled")
+        if not is_untitled:
+            cleaned.append(c)
+            continue
+
+        preview = first_user_message_preview(c.id, brain_dir)
+        if preview:
+            cleaned.append(
+                ConversationInfo(
+                    id=c.id,
+                    size=c.size,
+                    modified=c.modified,
+                    status=c.status,
+                    title=preview,
+                )
+            )
+        elif c.id in active_runs:
+            cleaned.append(
+                ConversationInfo(
+                    id=c.id,
+                    size=c.size,
+                    modified=c.modified,
+                    status=c.status,
+                    title="New chat",
+                )
+            )
+    return cleaned
 
 
 def is_valid_conversation_id(conversation_id: str) -> bool:
