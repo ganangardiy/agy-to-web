@@ -32,8 +32,8 @@ from ..config import WebConfig, detect_agy_bin, project_root
 from ..core.artifacts import list_artifacts, resolve_artifact_file
 from ..core.history import load_conversation_messages
 from ..core.runner import SessionRunnerManager
-from ..core.sessions import delete_conversation, is_valid_conversation_id, list_conversations
-from ..core.status import format_uptime, get_agy_server_status, get_agy_usage, list_agy_models
+from ..core.sessions import delete_conversation, invalidate_sessions_cache, is_valid_conversation_id, list_conversations
+from ..core.status import format_uptime, get_agy_server_status, get_agy_usage, list_agy_models, manage_agy_server
 from .ws import ConnectionManager
 
 router = APIRouter()
@@ -343,6 +343,18 @@ async def get_status(request: Request, refresh: bool = Query(default=False)) -> 
 async def get_usage(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
     config: WebConfig = request.app.state.config
     return await get_agy_usage(config.agy_bin, force_refresh=refresh)
+
+
+@router.post("/api/server/{action}", dependencies=[Depends(require_auth)])
+async def control_agy_server(action: str, request: Request) -> dict[str, Any]:
+    if action not in ("start", "restart", "force_restart"):
+        raise HTTPException(status_code=400, detail="Invalid server action.")
+    config: WebConfig = request.app.state.config
+    ws_hub: ConnectionManager = request.app.state.ws_hub
+    result = await manage_agy_server(action, config.agy_bin)
+    invalidate_sessions_cache()
+    await ws_hub.broadcast({"type": "session.list_updated"})
+    return result
 
 
 @router.get("/api/models", dependencies=[Depends(require_auth)])

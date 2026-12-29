@@ -57,6 +57,31 @@ async def get_agy_server_status(
         return result
 
 
+async def manage_agy_server(action: str, agy_bin: str = "") -> dict[str, Any]:
+    """Run `agy server start`, `agy server restart`, or `agy server restart --force`."""
+    global _status_cache
+    cmd_map = {
+        "start": ["server", "start"],
+        "restart": ["server", "restart"],
+        "force_restart": ["server", "restart", "--force"],
+    }
+    args = cmd_map.get(action)
+    if args is None:
+        raise ValueError(f"Unsupported server action: {action}")
+
+    rc, out, err = await run_agy_command(agy_bin, args, timeout=60.0)
+    output = (out + "\n" + err).strip()
+    _status_cache = (0.0, None)
+    new_status = await get_agy_server_status(agy_bin, force_refresh=True)
+    return {
+        "ok": rc == 0 and new_status["running"],
+        "exit_code": rc,
+        "action": action,
+        "output": output,
+        "agy_server": new_status,
+    }
+
+
 async def get_agy_usage(
     agy_bin: str = "",
     force_refresh: bool = False,

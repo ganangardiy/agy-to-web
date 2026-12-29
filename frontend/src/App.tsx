@@ -52,6 +52,7 @@ export default function App() {
   const [runningMap, setRunningMap] = useState<Record<string, boolean>>({})
   const [liveSnapshots, setLiveSnapshots] = useState<Record<string, LiveSnapshot | null>>({})
   const [turnError, setTurnError] = useState<string>('')
+  const [restartingServer, setRestartingServer] = useState<boolean>(false)
   const [submitting, setSubmitting] = useState(false)
 
   const [draft, setDraft] = useState<string>(() => localStorage.getItem(draftKey(getInitialConvFromHash())) || '')
@@ -415,6 +416,25 @@ export default function App() {
     }
   }
 
+  const handleForceRestartServer = async () => {
+    setRestartingServer(true)
+    try {
+      const res = await api.controlServer('force_restart')
+      if (res.ok) {
+        setTurnError('')
+        void fetchSessions()
+      } else {
+        setTurnError(res.output || 'Failed to restart agy server.')
+      }
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to restart agy server.')
+    } finally {
+      setRestartingServer(false)
+    }
+  }
+
+  const isServerError = /agy server|shared server|unreachable|restart/i.test(turnError)
+
   const handleStop = async () => {
     if (!activeId) return
     try {
@@ -680,9 +700,23 @@ export default function App() {
                 {activeIsRunning && <LiveAssistantBubble snapshot={activeSnapshot} />}
 
                 {turnError && (
-                  <div className="my-3 p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span className="whitespace-pre-wrap">{turnError}</span>
+                  <div className="my-3 p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="whitespace-pre-wrap">{turnError}</span>
+                    </div>
+                    {isServerError && (
+                      <div className="pl-6">
+                        <button
+                          type="button"
+                          disabled={restartingServer}
+                          onClick={() => void handleForceRestartServer()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#d97757] hover:bg-[#c76444] disabled:opacity-50 text-white text-xs font-medium transition-colors"
+                        >
+                          {restartingServer ? 'Restarting agy server...' : 'Force Restart agy server'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 

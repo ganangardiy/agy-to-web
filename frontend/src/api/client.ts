@@ -121,8 +121,18 @@ export const api = {
   artifactFileUrl: (conversationId: string, path: string) =>
     `/api/sessions/${encodeURIComponent(conversationId)}/artifacts/file?path=${encodeURIComponent(path)}`,
 
-  getStatus: () => apiFetch<StatusResponse>('/api/status'),
-  getUsage: () => apiFetch<UsageResponse>('/api/usage'),
+  getStatus: (refresh = false) =>
+    apiFetch<StatusResponse>(`/api/status${refresh ? '?refresh=true' : ''}`),
+  getUsage: (refresh = false) =>
+    apiFetch<UsageResponse>(`/api/usage${refresh ? '?refresh=true' : ''}`),
+  controlServer: (action: 'start' | 'restart' | 'force_restart') =>
+    apiFetch<{
+      ok: boolean
+      exit_code: number
+      action: string
+      output: string
+      agy_server: { running: boolean; exit_code: number; output: string }
+    }>(`/api/server/${action}`, { method: 'POST' }),
   listModels: (refresh = false) =>
     apiFetch<{ models: ModelInfo[] }>(`/api/models${refresh ? '?refresh=true' : ''}`),
 }

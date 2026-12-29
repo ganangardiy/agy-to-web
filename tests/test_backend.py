@@ -366,3 +366,30 @@ def test_list_conversations_hides_empty_untitled_ghosts(tmp_path: Path):
     assert ghost_id not in ids
     assert real_untitled_id in ids
     assert named_id in ids
+
+
+def test_server_control_endpoint(tmp_path: Path):
+    cfg = WebConfig(
+        host="127.0.0.1",
+        port=8797,
+        brain_dir=str(tmp_path),
+        static_dir=str(tmp_path / "no-static"),
+        setup_required=False,
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    assert client.post("/api/server/invalid_action").status_code == 400
+
+    fake_res = {
+        "ok": True,
+        "exit_code": 0,
+        "action": "force_restart",
+        "output": "Shared server restarted.",
+        "agy_server": {"running": True, "exit_code": 0, "output": "Status: running"},
+    }
+    with patch("agy_web.api.routes.manage_agy_server", new=AsyncMock(return_value=fake_res)) as mock_ctrl:
+        r = client.post("/api/server/force_restart")
+        assert r.status_code == 200
+        assert r.json()["ok"] is True
+        mock_ctrl.assert_awaited_once()
