@@ -146,7 +146,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="w-5 h-5 rounded-full bg-[#d97757] text-white flex items-center justify-center shrink-0">
             <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
           </span>
-          <span>New chat</span>
+          <span>New session</span>
         </button>
       </div>
 

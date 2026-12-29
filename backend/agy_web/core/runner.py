@@ -16,6 +16,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from ..config import WebConfig, detect_agy_bin
 from .ansi import clean_terminal_output
+from .cli_exec import build_agy_env
 from .history import read_transcript_entries, resolve_transcript_path, summarize_tool_call
 from .sessions import invalidate_sessions_cache
 
@@ -176,14 +177,7 @@ class AgyRunner:
             pass
 
     def _spawn_pty(self, cmd: list[str], cwd_override: Optional[str] = None) -> int:
-        env = os.environ.copy()
-        extra_paths = [
-            os.path.expanduser("~/.local/bin"),
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-        ]
-        current_path = env.get("PATH", "")
-        env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
+        env = build_agy_env()
         env["TERM"] = "xterm-256color"
 
         use_cwd = os.path.expanduser(cwd_override) if cwd_override else self.cwd
@@ -415,8 +409,8 @@ class AgyRunner:
                             f"Gagal membuat sesi baru di `agy server` (exit {rc}).\n{raw_err[-600:]}"
                         )
                         return None, last_snapshot, rc or 1, False
-                    elif (loop.time() - started_at) > 25.0:
-                        last_snapshot["error"] = "Timeout menunggu sesi baru dibuat di `agy server`."
+                    elif (loop.time() - started_at) > 45.0:
+                        last_snapshot["error"] = "Timed out waiting for new session on `agy server`."
                         return None, last_snapshot, 1, False
                     continue
 

@@ -8,6 +8,7 @@ import {
   Sparkles,
   Loader2,
   AlertCircle,
+  Plus,
 } from 'lucide-react'
 import { api, buildWsUrl } from './api/client'
 import type {
@@ -151,7 +152,12 @@ export default function App() {
     try {
       const data = await api.getMessages(convId)
       if (activeIdRef.current !== convId) return
-      setMessages(data.messages)
+      setMessages((prev) => {
+        if (data.messages.length === 0 && data.is_running && prev.length > 0) {
+          return prev
+        }
+        return data.messages
+      })
       setHasMore(data.has_more)
       setRunningMap((prev) => ({ ...prev, [convId]: data.is_running }))
       if (data.live_snapshot) {
@@ -598,31 +604,44 @@ export default function App() {
             )}
           </div>
 
-          {!isNewChat && activeId && (
-            <div className="flex items-center gap-1 shrink-0">
-              {artifacts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setArtifactsOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
-                >
-                  <FileCode2 className="w-3.5 h-3.5 text-[#d97757]" />
-                  <span>{artifacts.length}</span>
-                </button>
-              )}
+          <div className="flex items-center gap-1 shrink-0">
+            {!isNewChat && (
               <button
                 type="button"
-                onClick={() => {
-                  void fetchMessages(activeId)
-                  void fetchArtifacts(activeId)
-                }}
-                title="Refresh"
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
+                onClick={handleNewChat}
+                title="New session"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${messagesLoading ? 'animate-spin' : ''}`} />
+                <Plus className="w-3.5 h-3.5 text-[#d97757]" />
+                <span className="hidden sm:inline">New</span>
               </button>
-            </div>
-          )}
+            )}
+            {!isNewChat && activeId && (
+              <>
+                {artifacts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setArtifactsOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 text-[#d97757]" />
+                    <span>{artifacts.length}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchMessages(activeId)
+                    void fetchArtifacts(activeId)
+                  }}
+                  title="Refresh"
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${messagesLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </>
+            )}
+          </div>
         </header>
 
         {/* Body: New Chat Centered Landing OR Active Chat Transcript */}
@@ -640,6 +659,13 @@ export default function App() {
                 <div className="w-full mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span className="whitespace-pre-wrap">{turnError}</span>
+                </div>
+              )}
+
+              {submitting && (
+                <div className="w-full mb-4 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757]" />
+                  <span>Creating new session...</span>
                 </div>
               )}
 
