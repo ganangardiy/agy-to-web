@@ -1,15 +1,34 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
+import time
 from dataclasses import asdict, dataclass
 
-from ..config import detect_agy_bin
+from .cli_exec import run_agy_command
 
 _ROW_RE = re.compile(
     r"^([0-9a-fA-F-]{36})\s+([\d.]+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.*)$"
 )
+
+_SESSIONS_TTL_SECONDS = 10.0
+_sessions_cache: tuple[float, list["ConversationInfo"]] = (0.0, [])
+_loop_locks: dict[int, asyncio.Lock] = {}
+
+
+def _get_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    lock = _loop_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _loop_locks[key] = lock
+    return lock
+
+
+def invalidate_sessions_cache() -> None:
+    global _sessions_cache
+    _sessions_cache = (0.0, _sessions_cache[1])
 
 
 @dataclass
@@ -24,18 +43,6 @@ class ConversationInfo:
         data = asdict(self)
         data["is_running"] = is_running
         return data
-
-
-def _build_env() -> dict[str, str]:
-    env = os.environ.copy()
-    extra_paths = [
-        os.path.expanduser("~/.local/bin"),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-    ]
-    current_path = env.get("PATH", "")
-    env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
-    return env
 
 
 def parse_conversations_output(raw: str) -> list[ConversationInfo]:
@@ -59,24 +66,38 @@ def parse_conversations_output(raw: str) -> list[ConversationInfo]:
     return items
 
 
-async def list_conversations(agy_bin: str = "") -> list[ConversationInfo]:
-    """Run `agy conversations list --limit 0 --sort age` and return newest-first list."""
-    binary = detect_agy_bin(agy_bin)
-    proc = await asyncio.create_subprocess_exec(
-        binary,
-        "conversations",
-        "list",
-        "--limit",
-        "0",
-        "--sort",
-        "age",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=_build_env(),
-    )
-    stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        err = stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"agy conversations list gagal (exit {proc.returncode}): {err}")
+async def list_conversations(
+    agy_bin: str = "",
+    force_refresh: bool = False,
+) -> list[ConversationInfo]:
+    """
+    Run `agy conversations list --limit 0 --sort age` with single-flight locking,
+    short TTL caching, and stale-cache fallback on timeout/error.
+    """
+    global _sessions_cache
+    now = time.time()
+    cached_at, cached_items = _sessions_cache
+    if not force_refresh and cached_items and (now - cached_at) < _SESSIONS_TTL_SECONDS:
+        return cached_items
 
-    return parse_conversations_output(stdout.decode("utf-8", errors="replace"))
+    async with _get_lock():
+        # Double-check cache after acquiring single-flight lock
+        now = time.time()
+        cached_at, cached_items = _sessions_cache
+        if not force_refresh and cached_items and (now - cached_at) < _SESSIONS_TTL_SECONDS:
+            return cached_items
+
+        rc, stdout, stderr = await run_agy_command(
+            agy_bin,
+            ["conversations", "list", "--limit", "0", "--sort", "age"],
+            timeout=45.0,
+            clean_ansi=False,
+        )
+        if rc != 0:
+            if cached_items:
+                return cached_items
+            raise RuntimeError(f"agy conversations list failed (exit {rc}): {stderr.strip()}")
+
+        parsed = parse_conversations_output(stdout)
+        _sessions_cache = (time.time(), parsed)
+        return parsed

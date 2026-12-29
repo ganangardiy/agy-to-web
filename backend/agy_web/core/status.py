@@ -1,67 +1,89 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from typing import Any
 
-from ..config import detect_agy_bin
 from .ansi import clean_terminal_output
+from .cli_exec import run_agy_command
 
+_STATUS_TTL = 10.0
+_USAGE_TTL = 60.0
+_MODELS_TTL = 600.0
 
-def _build_env() -> dict[str, str]:
-    env = os.environ.copy()
-    extra_paths = [
-        os.path.expanduser("~/.local/bin"),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-    ]
-    current_path = env.get("PATH", "")
-    env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
-    return env
-
-
-async def _run_agy_cmd(agy_bin: str, args: list[str], timeout: float = 15.0) -> tuple[int, str]:
-    binary = detect_agy_bin(agy_bin)
-    proc = await asyncio.create_subprocess_exec(
-        binary,
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=_build_env(),
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        return 124, "Command timed out"
-
-    combined = (stdout or b"").decode("utf-8", errors="replace")
-    err = (stderr or b"").decode("utf-8", errors="replace")
-    text = clean_terminal_output((combined + "\n" + err).strip()).strip()
-    return proc.returncode or 0, text
-
-
-async def get_agy_server_status(agy_bin: str = "") -> dict[str, Any]:
-    rc, output = await _run_agy_cmd(agy_bin, ["server", "status"])
-    running = rc == 0 and "status: running" in output.lower()
-    return {
-        "running": running,
-        "exit_code": rc,
-        "output": output,
-    }
-
-
-async def get_agy_usage(agy_bin: str = "") -> dict[str, Any]:
-    rc, output = await _run_agy_cmd(agy_bin, ["usage"])
-    return {
-        "ok": rc == 0,
-        "exit_code": rc,
-        "output": output,
-    }
-
-
+_status_cache: tuple[float, dict[str, Any] | None] = (0.0, None)
+_usage_cache: tuple[float, dict[str, Any] | None] = (0.0, None)
 _models_cache: tuple[float, list[dict[str, str]]] = (0.0, [])
+
+_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def _get_lock(name: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    key = (id(loop), name)
+    lock = _locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _locks[key] = lock
+    return lock
+
+
+async def get_agy_server_status(
+    agy_bin: str = "",
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    global _status_cache
+    cached_at, cached_val = _status_cache
+    if not force_refresh and cached_val is not None and (time.time() - cached_at) < _STATUS_TTL:
+        return cached_val
+
+    async with _get_lock("status"):
+        cached_at, cached_val = _status_cache
+        if not force_refresh and cached_val is not None and (time.time() - cached_at) < _STATUS_TTL:
+            return cached_val
+
+        rc, out, err = await run_agy_command(agy_bin, ["server", "status"], timeout=30.0)
+        output = (out + "\n" + err).strip()
+        if rc == 124 and cached_val is not None:
+            return cached_val
+
+        running = rc == 0 and "status: running" in output.lower()
+        result = {
+            "running": running,
+            "exit_code": rc,
+            "output": output,
+        }
+        _status_cache = (time.time(), result)
+        return result
+
+
+async def get_agy_usage(
+    agy_bin: str = "",
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    global _usage_cache
+    cached_at, cached_val = _usage_cache
+    if not force_refresh and cached_val is not None and (time.time() - cached_at) < _USAGE_TTL:
+        return cached_val
+
+    async with _get_lock("usage"):
+        cached_at, cached_val = _usage_cache
+        if not force_refresh and cached_val is not None and (time.time() - cached_at) < _USAGE_TTL:
+            return cached_val
+
+        rc, out, err = await run_agy_command(agy_bin, ["usage"], timeout=45.0)
+        output = (out + "\n" + err).strip()
+        if rc != 0 and cached_val is not None:
+            return cached_val
+
+        result = {
+            "ok": rc == 0,
+            "exit_code": rc,
+            "output": output,
+        }
+        if rc == 0:
+            _usage_cache = (time.time(), result)
+        return result
 
 
 def parse_models_output(raw: str) -> list[dict[str, str]]:
@@ -86,19 +108,31 @@ def parse_models_output(raw: str) -> list[dict[str, str]]:
     return models
 
 
-async def list_agy_models(agy_bin: str = "", force_refresh: bool = False) -> list[dict[str, str]]:
+async def list_agy_models(
+    agy_bin: str = "",
+    force_refresh: bool = False,
+) -> list[dict[str, str]]:
     global _models_cache
     cached_at, cached_items = _models_cache
-    if not force_refresh and cached_items and (time.time() - cached_at) < 300:
+    if not force_refresh and cached_items and (time.time() - cached_at) < _MODELS_TTL:
         return cached_items
-    rc, output = await _run_agy_cmd(agy_bin, ["models"], timeout=20.0)
-    if rc != 0:
-        if cached_items:
+
+    async with _get_lock("models"):
+        cached_at, cached_items = _models_cache
+        if not force_refresh and cached_items and (time.time() - cached_at) < _MODELS_TTL:
             return cached_items
-        raise RuntimeError(f"agy models failed (exit {rc}): {output}")
-    parsed = parse_models_output(output)
-    _models_cache = (time.time(), parsed)
-    return parsed
+
+        rc, out, err = await run_agy_command(agy_bin, ["models"], timeout=45.0)
+        output = (out + "\n" + err).strip()
+        if rc != 0:
+            if cached_items:
+                return cached_items
+            raise RuntimeError(f"agy models failed (exit {rc}): {output}")
+
+        parsed = parse_models_output(output)
+        if parsed:
+            _models_cache = (time.time(), parsed)
+        return parsed
 
 
 def format_uptime(started_at: float) -> str:

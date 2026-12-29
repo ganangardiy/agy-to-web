@@ -185,11 +185,11 @@ async def auth_logout(response: Response) -> dict[str, Any]:
 
 
 @router.get("/api/sessions", dependencies=[Depends(require_auth)])
-async def get_sessions(request: Request) -> dict[str, Any]:
+async def get_sessions(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
     config: WebConfig = request.app.state.config
     manager: SessionRunnerManager = request.app.state.runner_manager
     try:
-        items = await list_conversations(config.agy_bin)
+        items = await list_conversations(config.agy_bin, force_refresh=refresh)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -293,13 +293,13 @@ async def get_session_artifact_file(
 
 
 @router.get("/api/status", dependencies=[Depends(require_auth)])
-async def get_status(request: Request) -> dict[str, Any]:
+async def get_status(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
     config: WebConfig = request.app.state.config
     manager: SessionRunnerManager = request.app.state.runner_manager
     ws_hub: ConnectionManager = request.app.state.ws_hub
     started_at: float = request.app.state.started_at
 
-    agy_status = await get_agy_server_status(config.agy_bin)
+    agy_status = await get_agy_server_status(config.agy_bin, force_refresh=refresh)
     return {
         "pid": os.getpid(),
         "uptime": format_uptime(started_at),
@@ -314,9 +314,9 @@ async def get_status(request: Request) -> dict[str, Any]:
 
 
 @router.get("/api/usage", dependencies=[Depends(require_auth)])
-async def get_usage(request: Request) -> dict[str, Any]:
+async def get_usage(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
     config: WebConfig = request.app.state.config
-    return await get_agy_usage(config.agy_bin)
+    return await get_agy_usage(config.agy_bin, force_refresh=refresh)
 
 
 @router.get("/api/models", dependencies=[Depends(require_auth)])

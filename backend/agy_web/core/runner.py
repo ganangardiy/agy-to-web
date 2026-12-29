@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, Optional
 from ..config import WebConfig, detect_agy_bin
 from .ansi import clean_terminal_output
 from .history import read_transcript_entries, resolve_transcript_path, summarize_tool_call
+from .sessions import invalidate_sessions_cache
 
 logger = logging.getLogger("agy-to-web")
 
@@ -583,6 +584,7 @@ class SessionRunnerManager:
             finally:
                 self._live_snapshots.pop(conversation_id, None)
                 self._tasks.pop(conversation_id, None)
+                invalidate_sessions_cache()
                 await self.emit({"type": "session.list_updated"})
 
         self._tasks[conversation_id] = asyncio.create_task(_run())
@@ -621,6 +623,7 @@ class SessionRunnerManager:
                 }
                 if not created_future.done():
                     created_future.set_result(new_id)
+                invalidate_sessions_cache()
                 await self.emit(
                     {
                         "type": "turn.started",
@@ -686,6 +689,7 @@ class SessionRunnerManager:
                 if conv_id_holder:
                     self._live_snapshots.pop(conv_id_holder, None)
                     self._tasks.pop(conv_id_holder, None)
+                invalidate_sessions_cache()
                 await self.emit({"type": "session.list_updated"})
 
         task = asyncio.create_task(_run_new())

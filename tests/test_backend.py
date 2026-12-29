@@ -274,3 +274,41 @@ def test_web_onboarding_wizard_flow_and_lock(tmp_path: Path):
     # Setup endpoints are now permanently locked
     assert client.get("/api/setup/status").status_code == 403
     assert client.post("/api/setup/complete", json={"host": "127.0.0.1", "port": 8797, "passcode": "x", "cwd": "~"}).status_code == 403
+
+
+def test_sessions_single_flight_and_cache():
+    import asyncio
+    from agy_web.core import sessions as sess_mod
+
+    sess_mod.invalidate_sessions_cache()
+    sess_mod._sessions_cache = (0.0, [])
+    call_count = 0
+
+    async def fake_run(_bin, _args, **_kwargs):
+        nonlocal call_count
+        call_count += 1
+        await asyncio.sleep(0.05)
+        return (
+            0,
+            "22222222-2222-2222-2222-222222222222  45.0 KB   2026-12-29 09:15  active  Single Flight\n",
+            "",
+        )
+
+    async def run_concurrent():
+        with patch.object(sess_mod, "run_agy_command", side_effect=fake_run):
+            results = await asyncio.gather(
+                sess_mod.list_conversations(),
+                sess_mod.list_conversations(),
+                sess_mod.list_conversations(),
+                sess_mod.list_conversations(),
+                sess_mod.list_conversations(),
+            )
+            # Subsequent call within TTL should hit cache
+            cached = await sess_mod.list_conversations()
+            return results, cached
+
+    results, cached = asyncio.run(run_concurrent())
+    assert call_count == 1
+    assert len(results) == 5
+    assert all(r[0].title == "Single Flight" for r in results)
+    assert cached[0].title == "Single Flight"
