@@ -31,6 +31,17 @@ def build_agy_env() -> dict[str, str]:
     ]
     current_path = env.get("PATH", "")
     env["PATH"] = ":".join(extra_paths + ([current_path] if current_path else []))
+
+    # In headless/systemd environments on Linux (no DISPLAY/WAYLAND_DISPLAY), `agy`
+    # may fail trying to access a desktop keyring unless SSH_CLIENT is set.
+    if (
+        not env.get("DISPLAY")
+        and not env.get("WAYLAND_DISPLAY")
+        and not env.get("SSH_CLIENT")
+        and not env.get("SSH_TTY")
+    ):
+        env["SSH_CLIENT"] = "127.0.0.1 0 22"
+
     return env
 
 

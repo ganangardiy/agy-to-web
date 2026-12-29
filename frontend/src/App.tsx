@@ -57,6 +57,8 @@ export default function App() {
   const [draft, setDraft] = useState<string>(() => localStorage.getItem(draftKey(getInitialConvFromHash())) || '')
   const [newChatCwd, setNewChatCwd] = useState<string>('~')
   const [models, setModels] = useState<ModelInfo[]>([])
+  const [modelsLoading, setModelsLoading] = useState<boolean>(false)
+  const [modelsError, setModelsError] = useState<string>('')
   const [selectedModel, setSelectedModel] = useState<string>(() => localStorage.getItem('agy_web_model') || '')
 
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([])
@@ -162,12 +164,25 @@ export default function App() {
     }
   }, [])
 
+  const fetchModels = useCallback(async (refresh = false) => {
+    setModelsLoading(true)
+    setModelsError('')
+    try {
+      const res = await api.listModels(refresh)
+      setModels(res.models)
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : 'Failed to load models')
+    } finally {
+      setModelsLoading(false)
+    }
+  }, [])
+
   // Initial load once authenticated
   useEffect(() => {
     if (!auth?.authenticated) return
     void fetchSessions()
-    void api.listModels().then((res) => setModels(res.models)).catch(() => {})
-  }, [auth?.authenticated, fetchSessions])
+    void fetchModels(false)
+  }, [auth?.authenticated, fetchSessions, fetchModels])
 
   useEffect(() => {
     if (selectedModel) {
@@ -620,6 +635,9 @@ export default function App() {
                 cwd={newChatCwd}
                 onCwdChange={setNewChatCwd}
                 models={models}
+                modelsLoading={modelsLoading}
+                modelsError={modelsError}
+                onRefreshModels={() => void fetchModels(true)}
                 selectedModel={selectedModel}
                 onSelectModel={setSelectedModel}
               />
@@ -681,6 +699,9 @@ export default function App() {
                 isRunning={activeIsRunning}
                 disabled={submitting}
                 models={models}
+                modelsLoading={modelsLoading}
+                modelsError={modelsError}
+                onRefreshModels={() => void fetchModels(true)}
                 selectedModel={selectedModel}
                 onSelectModel={setSelectedModel}
               />

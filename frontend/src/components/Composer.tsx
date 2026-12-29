@@ -14,6 +14,9 @@ interface ComposerProps {
   cwd?: string
   onCwdChange?: (val: string) => void
   models: ModelInfo[]
+  modelsLoading?: boolean
+  modelsError?: string
+  onRefreshModels?: () => void
   selectedModel: string
   onSelectModel: (modelId: string) => void
 }
@@ -30,6 +33,9 @@ export const Composer: React.FC<ComposerProps> = ({
   cwd,
   onCwdChange,
   models,
+  modelsLoading = false,
+  modelsError = '',
+  onRefreshModels,
   selectedModel,
   onSelectModel,
 }) => {
@@ -62,10 +68,13 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     if (menuOpen) {
       setTimeout(() => searchRef.current?.focus(), 20)
+      if (models.length === 0 && !modelsLoading && onRefreshModels) {
+        onRefreshModels()
+      }
     } else {
       setModelQuery('')
     }
-  }, [menuOpen])
+  }, [menuOpen, models.length, modelsLoading, onRefreshModels])
 
   const selectedLabel = useMemo(() => {
     if (!selectedModel) return 'Default model'
@@ -222,8 +231,38 @@ export const Composer: React.FC<ComposerProps> = ({
                     )}
 
                     {filteredModels.length === 0 ? (
-                      <div className="py-4 text-center text-xs text-[var(--text-muted)]">
-                        {models.length === 0 ? 'Loading models...' : 'No matching models.'}
+                      <div className="py-4 px-2 text-center text-xs text-[var(--text-muted)] space-y-2">
+                        {modelsLoading ? (
+                          <div>Loading models...</div>
+                        ) : modelsError ? (
+                          <>
+                            <div className="text-red-500 break-words">{modelsError}</div>
+                            {onRefreshModels && (
+                              <button
+                                type="button"
+                                onClick={onRefreshModels}
+                                className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                              >
+                                Retry
+                              </button>
+                            )}
+                          </>
+                        ) : models.length === 0 ? (
+                          <>
+                            <div>No models loaded.</div>
+                            {onRefreshModels && (
+                              <button
+                                type="button"
+                                onClick={onRefreshModels}
+                                className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                              >
+                                Reload models
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <div>No matching models.</div>
+                        )}
                       </div>
                     ) : (
                       filteredModels.map((m) => {
