@@ -46,7 +46,7 @@ const CodeBlock: React.FC<{ className?: string; children?: React.ReactNode }> = 
   )
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ content }) => {
   return (
     <div className="agy-markdown">
       <ReactMarkdown
@@ -79,4 +79,4 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
       </ReactMarkdown>
     </div>
   )
-}
+})

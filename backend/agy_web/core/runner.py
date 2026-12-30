@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import logging
 import os
 import pty
@@ -43,6 +44,70 @@ def _max_step_index(entries: list[dict[str, Any]]) -> int:
         if isinstance(idx, int) and idx > max_idx:
             max_idx = idx
     return max_idx
+
+
+class _TranscriptTailer:
+    """
+    Incremental JSONL tailer: tracks byte offset so active streaming turns
+    only parse newly appended lines instead of re-reading the entire transcript.
+    """
+
+    def __init__(self, path: Optional[str], start_at_eof: bool = False) -> None:
+        self.path = path
+        self.offset = 0
+        self.entries: list[dict[str, Any]] = []
+        if start_at_eof and path and os.path.isfile(path):
+            try:
+                self.offset = os.path.getsize(path)
+            except OSError:
+                self.offset = 0
+
+    def attach(self, path: Optional[str]) -> None:
+        if path and path != self.path:
+            self.path = path
+            self.offset = 0
+
+    def poll(self) -> list[dict[str, Any]]:
+        if not self.path:
+            return self.entries
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return self.entries
+
+        if st.st_size < self.offset:
+            # File truncated/replaced; reset cleanly
+            self.offset = 0
+            self.entries = []
+
+        if st.st_size == self.offset:
+            return self.entries
+
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.offset)
+                chunk = f.read()
+        except OSError:
+            return self.entries
+
+        if not chunk:
+            return self.entries
+
+        last_nl = chunk.rfind(b"\n")
+        if last_nl == -1:
+            return self.entries
+
+        complete = chunk[: last_nl + 1]
+        self.offset += len(complete)
+        for raw_line in complete.decode("utf-8", errors="replace").splitlines():
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                self.entries.append(json.loads(raw_line))
+            except json.JSONDecodeError:
+                continue
+        return self.entries
 
 
 def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
@@ -234,6 +299,7 @@ class AgyRunner:
 
         transcript_path = resolve_transcript_path(conversation_id, self.brain_dir)
         baseline_step = _max_step_index(read_transcript_entries(transcript_path))
+        tailer = _TranscriptTailer(transcript_path, start_at_eof=True)
 
         cmd = [
             self.agy_bin,
@@ -263,15 +329,16 @@ class AgyRunner:
 
         try:
             while True:
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.4)
 
                 if self._cancelled:
                     return last_snapshot, 0, True
 
                 if transcript_path is None:
                     transcript_path = resolve_transcript_path(conversation_id, self.brain_dir)
+                    tailer.attach(transcript_path)
 
-                entries = read_transcript_entries(transcript_path)
+                entries = tailer.poll()
                 new_entries = [
                     e
                     for e in entries
@@ -368,6 +435,7 @@ class AgyRunner:
         loop = asyncio.get_running_loop()
         conversation_id: Optional[str] = None
         transcript_path: Optional[str] = None
+        tailer = _TranscriptTailer(None, start_at_eof=False)
         user_step_seen: Optional[int] = None
         last_signature = ""
         final_candidate_step: Optional[int] = None
@@ -383,7 +451,7 @@ class AgyRunner:
 
         try:
             while True:
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.4)
 
                 if self._cancelled:
                     return conversation_id, last_snapshot, 0, True
@@ -416,8 +484,9 @@ class AgyRunner:
 
                 if transcript_path is None:
                     transcript_path = resolve_transcript_path(conversation_id, self.brain_dir)
+                    tailer.attach(transcript_path)
 
-                entries = read_transcript_entries(transcript_path)
+                entries = tailer.poll()
                 if user_step_seen is None:
                     for e in entries:
                         if e.get("type") == "USER_INPUT" and e.get("source") == "USER_EXPLICIT":

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
@@ -10,6 +11,11 @@ _USER_REQUEST_RE = re.compile(
     r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
     flags=re.DOTALL,
 )
+
+_HISTORY_CACHE_MAX = 16
+_PREVIEW_CACHE_MAX = 128
+_history_cache: "OrderedDict[tuple[str, int, int], list[ChatMessage]]" = OrderedDict()
+_preview_cache: "OrderedDict[tuple[str, int, int], Optional[str]]" = OrderedDict()
 
 
 @dataclass
@@ -96,6 +102,17 @@ def first_user_message_preview(
     if not path:
         return None
     try:
+        st = os.stat(path)
+    except OSError:
+        return None
+
+    cache_key = (path, st.st_mtime_ns, st.st_size)
+    if cache_key in _preview_cache:
+        _preview_cache.move_to_end(cache_key)
+        return _preview_cache[cache_key]
+
+    result: Optional[str] = None
+    try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 line = line.strip()
@@ -112,11 +129,17 @@ def first_user_message_preview(
                         first_line = " ".join(text.split())
                         if first_line:
                             if len(first_line) > max_len:
-                                return first_line[: max_len - 1].rstrip() + "…"
-                            return first_line
+                                result = first_line[: max_len - 1].rstrip() + "…"
+                            else:
+                                result = first_line
+                            break
     except OSError:
         return None
-    return None
+
+    _preview_cache[cache_key] = result
+    if len(_preview_cache) > _PREVIEW_CACHE_MAX:
+        _preview_cache.popitem(last=False)
+    return result
 
 
 def read_transcript_entries(path: Optional[str]) -> list[dict[str, Any]]:
@@ -221,17 +244,33 @@ def load_conversation_messages(
     brain_dir: str = "~/.gemini/antigravity-cli/brain",
 ) -> tuple[list[ChatMessage], bool]:
     """
-    Load grouped chat messages with optional pagination.
+    Load grouped chat messages with optional pagination and stat-keyed LRU caching.
     Returns `(messages, has_more)`.
     """
     path = resolve_transcript_path(conversation_id, brain_dir)
     if not path:
         return [], False
 
-    all_messages = parse_chat_messages(read_transcript_entries(path))
-    if before_step is not None:
-        all_messages = [m for m in all_messages if m.step_index < before_step]
+    try:
+        st = os.stat(path)
+        cache_key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return [], False
 
-    if limit > 0 and len(all_messages) > limit:
-        return all_messages[-limit:], True
-    return all_messages, False
+    all_messages = _history_cache.get(cache_key)
+    if all_messages is not None:
+        _history_cache.move_to_end(cache_key)
+    else:
+        all_messages = parse_chat_messages(read_transcript_entries(path))
+        _history_cache[cache_key] = all_messages
+        if len(_history_cache) > _HISTORY_CACHE_MAX:
+            _history_cache.popitem(last=False)
+
+    if before_step is not None:
+        filtered = [m for m in all_messages if m.step_index < before_step]
+    else:
+        filtered = all_messages
+
+    if limit > 0 and len(filtered) > limit:
+        return filtered[-limit:], True
+    return filtered, False

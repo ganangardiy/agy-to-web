@@ -276,7 +276,7 @@ def test_web_onboarding_wizard_flow_and_lock(tmp_path: Path):
     assert client.post("/api/setup/complete", json={"host": "127.0.0.1", "port": 8797, "passcode": "x", "cwd": "~"}).status_code == 403
 
 
-def test_sessions_single_flight_and_cache():
+def test_sessions_single_flight_and_cache(tmp_path: Path):
     import asyncio
     from agy_web.core import sessions as sess_mod
 
@@ -297,14 +297,14 @@ def test_sessions_single_flight_and_cache():
     async def run_concurrent():
         with patch.object(sess_mod, "run_agy_command", side_effect=fake_run):
             results = await asyncio.gather(
-                sess_mod.list_conversations(),
-                sess_mod.list_conversations(),
-                sess_mod.list_conversations(),
-                sess_mod.list_conversations(),
-                sess_mod.list_conversations(),
+                sess_mod.list_conversations(brain_dir=str(tmp_path)),
+                sess_mod.list_conversations(brain_dir=str(tmp_path)),
+                sess_mod.list_conversations(brain_dir=str(tmp_path)),
+                sess_mod.list_conversations(brain_dir=str(tmp_path)),
+                sess_mod.list_conversations(brain_dir=str(tmp_path)),
             )
             # Subsequent call within TTL should hit cache
-            cached = await sess_mod.list_conversations()
+            cached = await sess_mod.list_conversations(brain_dir=str(tmp_path))
             return results, cached
 
     results, cached = asyncio.run(run_concurrent())
@@ -415,3 +415,64 @@ def test_server_control_endpoint(tmp_path: Path):
         assert r.status_code == 200
         assert r.json()["ok"] is True
         mock_ctrl.assert_awaited_once()
+
+
+def test_incremental_transcript_tailer(tmp_path: Path):
+    from agy_web.core.runner import _TranscriptTailer
+
+    log_file = tmp_path / "transcript_full.jsonl"
+    log_file.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+
+    # Start at EOF -> skips historical entries
+    tailer = _TranscriptTailer(str(log_file), start_at_eof=True)
+    assert tailer.poll() == []
+
+    # Append new line -> reads only the new entry
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "hi"}) + "\n")
+    entries = tailer.poll()
+    assert len(entries) == 1
+    assert entries[0]["step_index"] == 1
+
+    # Polling again with no changes returns same list without re-parsing
+    assert len(tailer.poll()) == 1
+
+
+def test_sqlite_fast_session_reader(tmp_path: Path):
+    import sqlite3
+    from agy_web.core.sessions import _list_conversations_from_sqlite
+
+    brain_dir = tmp_path / "brain"
+    conv_dir = tmp_path / "conversations"
+    brain_dir.mkdir()
+    conv_dir.mkdir()
+
+    cid1 = "11111111-1111-1111-1111-111111111111"
+    cid2 = "22222222-2222-2222-2222-222222222222"
+    (conv_dir / f"{cid1}.db").write_bytes(b"x" * 2048)
+    (conv_dir / f"{cid2}.db").write_bytes(b"y" * 4096)
+
+    db_path = tmp_path / "conversation_summaries.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT,
+            status TEXT,
+            non_top_level INTEGER,
+            parent_conversation_id TEXT
+        )
+        """
+    )
+    conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", (cid1, "Main Chat", "CASCADE_RUN_STATUS_IDLE", 0, ""))
+    conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", (cid2, "Child Subagent", "CASCADE_RUN_STATUS_IDLE", 1, cid1))
+    conn.commit()
+    conn.close()
+
+    items = _list_conversations_from_sqlite(str(brain_dir))
+    assert items is not None
+    assert len(items) == 1
+    assert items[0].id == cid1
+    assert items[0].title == "Main Chat"
+    assert items[0].size == "2.0 KB"

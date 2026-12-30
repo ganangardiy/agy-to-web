@@ -184,11 +184,14 @@ export default function App() {
     }
   }, [])
 
-  // Initial load once authenticated
+  // Initial load once authenticated (defer models fetch slightly so initial paint is instant)
   useEffect(() => {
     if (!auth?.authenticated) return
     void fetchSessions()
-    void fetchModels(false)
+    const timer = window.setTimeout(() => {
+      void fetchModels(false)
+    }, 1200)
+    return () => clearTimeout(timer)
   }, [auth?.authenticated, fetchSessions, fetchModels])
 
   useEffect(() => {
@@ -214,7 +217,16 @@ export default function App() {
     let ws: WebSocket | null = null
     let reconnectTimer: number | null = null
     let pingTimer: number | null = null
+    let sessionRefreshTimer: number | null = null
     let closedByEffect = false
+
+    const scheduleSessionsRefresh = () => {
+      if (sessionRefreshTimer !== null) return
+      sessionRefreshTimer = window.setTimeout(() => {
+        sessionRefreshTimer = null
+        void fetchSessions()
+      }, 300)
+    }
 
     const connect = () => {
       if (closedByEffect) return
@@ -242,7 +254,7 @@ export default function App() {
           for (const id of event.running_ids) map[id] = true
           setRunningMap(map)
         } else if (event.type === 'session.list_updated') {
-          void fetchSessions()
+          scheduleSessionsRefresh()
         } else if (event.type === 'turn.started') {
           const cid = event.conversation_id
           setRunningMap((prev) => ({ ...prev, [cid]: true }))
@@ -323,6 +335,7 @@ export default function App() {
       closedByEffect = true
       if (pingTimer !== null) clearInterval(pingTimer)
       if (reconnectTimer !== null) clearTimeout(reconnectTimer)
+      if (sessionRefreshTimer !== null) clearTimeout(sessionRefreshTimer)
       ws?.close()
     }
   }, [auth?.authenticated, fetchSessions, fetchMessages, fetchArtifacts])

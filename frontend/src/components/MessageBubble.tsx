@@ -71,7 +71,7 @@ const ActivityDisclosure: React.FC<{
   )
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
+export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({ message }) => {
   if (message.role === 'user') {
     return (
       <div className="flex justify-end py-3 group">
@@ -98,7 +98,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
       </div>
     </div>
   )
-}
+})
 
 export const LiveAssistantBubble: React.FC<{ snapshot: LiveSnapshot | null }> = ({ snapshot }) => {
   const hasContent = Boolean(snapshot?.text)
