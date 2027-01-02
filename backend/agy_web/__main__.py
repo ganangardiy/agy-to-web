@@ -14,6 +14,7 @@ import uvicorn
 from .auth import hash_passcode
 from .config import WebConfig, detect_agy_bin, project_root
 from .core.status import ensure_agy_server_running, get_agy_server_status
+from .core.updater import perform_update
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -50,6 +51,12 @@ def _cmd_health(args: argparse.Namespace) -> int:
     if status["output"]:
         print(status["output"])
     return 0 if status["running"] else 1
+
+
+def _cmd_update(_args: argparse.Namespace) -> int:
+    res = asyncio.run(perform_update(restart_self=False))
+    print(res.get("message", ""))
+    return 0 if res.get("ok") else 1
 
 
 def _cmd_setup(_args: argparse.Namespace) -> int:
@@ -108,6 +115,7 @@ def main() -> None:
     p_run.add_argument("--env-file", default=None, help="Path to .env file")
 
     sub.add_parser("setup", help="Interactive onboarding wizard")
+    sub.add_parser("update", help="Pull latest updates from GitHub and rebuild if needed")
     p_health = sub.add_parser("health", help="Check agy server health")
     p_health.add_argument("--recover", action="store_true", help="Automatically recover agy server if down")
 
@@ -123,6 +131,8 @@ def main() -> None:
         sys.exit(_cmd_setup(args))
     elif cmd == "health":
         sys.exit(_cmd_health(args))
+    elif cmd == "update":
+        sys.exit(_cmd_update(args))
 
 
 if __name__ == "__main__":

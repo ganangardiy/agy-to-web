@@ -19,6 +19,7 @@ from .config import WebConfig
 from .core.runner import SessionRunnerManager
 from .core.sessions import invalidate_sessions_cache
 from .core.status import ensure_agy_server_running, fast_probe_agy_server
+from .core.updater import get_update_status, perform_update
 
 logger = logging.getLogger("agy-to-web")
 
@@ -51,21 +52,49 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
                 logger.exception("Watchdog check error")
             await asyncio.sleep(interval)
 
+    async def _auto_updater() -> None:
+        interval = max(300, cfg.auto_update_interval)
+        await asyncio.sleep(60.0)
+        while True:
+            try:
+                if not runner_manager.running_conversation_ids():
+                    info = await get_update_status(fetch_remote=True)
+                    if info.get("update_available") and not info.get("dirty"):
+                        logger.info(
+                            "Auto-update: %d new commit(s) found (%s -> %s); updating...",
+                            info.get("behind", 0),
+                            info.get("current_commit", ""),
+                            info.get("latest_commit", ""),
+                        )
+                        res = await perform_update(restart_self=True)
+                        if res.get("updated"):
+                            return
+                        logger.warning("Auto-update skipped/failed: %s", res.get("message", ""))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Auto-update loop error")
+            await asyncio.sleep(interval)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("agy-to-web started on http://%s:%d (auth=%s)", cfg.host, cfg.port, cfg.auth_enabled)
         watchdog_task: Optional[asyncio.Task] = None
+        updater_task: Optional[asyncio.Task] = None
         if cfg.watchdog_interval > 0:
             watchdog_task = asyncio.create_task(_agy_watchdog())
+        if cfg.auto_update_interval > 0:
+            updater_task = asyncio.create_task(_auto_updater())
         try:
             yield
         finally:
-            if watchdog_task is not None:
-                watchdog_task.cancel()
-                try:
-                    await watchdog_task
-                except asyncio.CancelledError:
-                    pass
+            for task in (watchdog_task, updater_task):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
             await runner_manager.shutdown_all()
 
     app = FastAPI(

@@ -539,3 +539,42 @@ def test_fast_probe_and_hard_recovery_escalation(tmp_path: Path):
     assert res["ok"] is True
     assert calls == [["server", "restart", "--force"], ["server", "start"]]
     assert not (daemon_dir / "cli-server.json").exists()
+
+
+def test_update_endpoints_and_dirty_guard(tmp_path: Path):
+    cfg = WebConfig(
+        host="127.0.0.1",
+        port=8797,
+        brain_dir=str(tmp_path),
+        static_dir=str(tmp_path / "no-static"),
+        setup_required=False,
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    fake_status = {
+        "is_git_repo": True,
+        "branch": "main",
+        "current_commit": "abc1234",
+        "latest_commit": "def5678",
+        "behind": 2,
+        "update_available": True,
+        "dirty": False,
+        "commits": ["def5678 feat: auto update", "bcd2345 fix: watchdog"],
+        "error": "",
+    }
+    with patch("agy_web.api.routes.get_update_status", new=AsyncMock(return_value=dict(fake_status))):
+        r = client.get("/api/update?check=true")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["update_available"] is True
+        assert body["behind"] == 2
+
+    with patch(
+        "agy_web.api.routes.perform_update",
+        new=AsyncMock(return_value={"ok": True, "updated": True, "restarting": True, "message": "Updated"}),
+    ) as mock_upd:
+        r = client.post("/api/update")
+        assert r.status_code == 200
+        assert r.json()["updated"] is True
+        mock_upd.assert_awaited_once()

@@ -49,6 +49,7 @@ class WebConfig:
     brain_dir: str = "~/.gemini/antigravity-cli/brain"
     history_limit: int = 80
     watchdog_interval: int = 30
+    auto_update_interval: int = 0
     static_dir: str = ""
     env_file_path: str = ""
     setup_required: bool = False
@@ -96,6 +97,7 @@ class WebConfig:
             brain_dir=os.getenv("AGY_BRAIN_DIR", "~/.gemini/antigravity-cli/brain").strip(),
             history_limit=max(1, int(os.getenv("AGY_HISTORY_LIMIT", "80"))),
             watchdog_interval=max(0, int(os.getenv("AGY_WATCHDOG_INTERVAL", "30"))),
+            auto_update_interval=max(0, int(os.getenv("AUTO_UPDATE_INTERVAL", "0"))),
             static_dir=static_dir,
             env_file_path=str(target_env),
             setup_required=setup_required,

@@ -96,6 +96,19 @@ export interface ModelInfo {
   label: string
 }
 
+export interface UpdateStatus {
+  is_git_repo: boolean
+  branch: string
+  current_commit: string
+  latest_commit: string
+  behind: number
+  update_available: boolean
+  dirty: boolean
+  commits: string[]
+  error: string
+  auto_update_interval?: number
+}
+
 export type WsEvent =
   | { type: 'connected'; running_ids: string[] }
   | { type: 'pong' }

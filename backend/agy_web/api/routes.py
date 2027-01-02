@@ -34,6 +34,7 @@ from ..core.history import load_conversation_messages
 from ..core.runner import SessionRunnerManager
 from ..core.sessions import delete_conversation, invalidate_sessions_cache, is_valid_conversation_id, list_conversations
 from ..core.status import format_uptime, get_agy_server_status, get_agy_usage, list_agy_models, manage_agy_server
+from ..core.updater import get_update_status, perform_update
 from .ws import ConnectionManager
 
 router = APIRouter()
@@ -355,6 +356,25 @@ async def control_agy_server(action: str, request: Request) -> dict[str, Any]:
     invalidate_sessions_cache()
     await ws_hub.broadcast({"type": "session.list_updated"})
     return result
+
+
+@router.get("/api/update", dependencies=[Depends(require_auth)])
+async def check_update(request: Request, check: bool = Query(default=False)) -> dict[str, Any]:
+    config: WebConfig = request.app.state.config
+    status_info = await get_update_status(fetch_remote=check)
+    status_info["auto_update_interval"] = config.auto_update_interval
+    return status_info
+
+
+@router.post("/api/update", dependencies=[Depends(require_auth)])
+async def apply_update(request: Request) -> dict[str, Any]:
+    manager: SessionRunnerManager = request.app.state.runner_manager
+    if manager.running_conversation_ids():
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot update while a session turn is actively running. Wait or stop active turns first.",
+        )
+    return await perform_update(restart_self=True)
 
 
 @router.get("/api/models", dependencies=[Depends(require_auth)])

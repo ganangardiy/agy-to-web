@@ -127,6 +127,7 @@ systemctl --user enable --now agy-to-web.service
 | `AGY_BRAIN_DIR` | `~/.gemini/antigravity-cli/brain` | Antigravity transcript & artifacts directory |
 | `AGY_HISTORY_LIMIT` | `80` | Initial number of messages loaded per session |
 | `AGY_WATCHDOG_INTERVAL` | `30` | Background `agy server` auto-recovery check interval in seconds (`0` disables) |
+| `AUTO_UPDATE_INTERVAL` | `0` | Automatic background `git pull` + rebuild + restart interval in seconds when idle (`0` = manual 1-click in Status Drawer or `./scripts/update.sh`) |
 
 ---
 

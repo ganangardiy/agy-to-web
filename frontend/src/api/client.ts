@@ -6,6 +6,7 @@ import type {
   SessionInfo,
   SetupStatus,
   StatusResponse,
+  UpdateStatus,
   UsageResponse,
 } from '../types'
 
@@ -135,6 +136,16 @@ export const api = {
     }>(`/api/server/${action}`, { method: 'POST' }),
   listModels: (refresh = false) =>
     apiFetch<{ models: ModelInfo[] }>(`/api/models${refresh ? '?refresh=true' : ''}`),
+  getUpdateStatus: (check = false) =>
+    apiFetch<UpdateStatus>(`/api/update${check ? '?check=true' : ''}`),
+  applyUpdate: () =>
+    apiFetch<{
+      ok: boolean
+      updated: boolean
+      restarting?: boolean
+      current_commit?: string
+      message: string
+    }>('/api/update', { method: 'POST' }),
 }
 
 export function buildWsUrl(): string {
