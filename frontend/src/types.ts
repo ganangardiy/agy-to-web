@@ -126,10 +126,17 @@ export interface WorkspacesResponse {
 }
 
 export type WsEvent =
-  | { type: 'connected'; running_ids: string[] }
+  | {
+      type: 'connected'
+      running_ids: string[]
+      agy_server_running?: boolean
+      agy_server_recovering?: boolean
+      agy_server_reason?: string
+    }
   | { type: 'pong' }
   | { type: 'session.list_updated' }
   | { type: 'workspaces.updated' }
+  | { type: 'server.status'; running: boolean; recovering: boolean; reason?: string }
   | { type: 'turn.started'; conversation_id: string; prompt: string }
   | { type: 'turn.update'; conversation_id: string; snapshot: LiveSnapshot }
   | { type: 'turn.completed'; conversation_id: string; snapshot: LiveSnapshot; cancelled: boolean }

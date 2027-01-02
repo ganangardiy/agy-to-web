@@ -11,6 +11,8 @@ import {
   Plus,
   Download,
   X,
+  RotateCw,
+  Zap,
 } from 'lucide-react'
 import { api, buildWsUrl } from './api/client'
 import type {
@@ -82,6 +84,13 @@ export default function App() {
   )
   const [updatingFromPopup, setUpdatingFromPopup] = useState(false)
   const [updatePopupError, setUpdatePopupError] = useState('')
+
+  const [agyServer, setAgyServer] = useState<{
+    known: boolean
+    running: boolean
+    recovering: boolean
+    reason: string
+  }>({ known: false, running: true, recovering: false, reason: '' })
 
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
@@ -298,6 +307,27 @@ export default function App() {
           const map: Record<string, boolean> = {}
           for (const id of event.running_ids) map[id] = true
           setRunningMap(map)
+          if (typeof event.agy_server_running === 'boolean') {
+            setAgyServer({
+              known: true,
+              running: event.agy_server_running,
+              recovering: Boolean(event.agy_server_recovering),
+              reason: event.agy_server_reason || '',
+            })
+          }
+        } else if (event.type === 'server.status') {
+          setAgyServer({
+            known: true,
+            running: event.running,
+            recovering: event.recovering,
+            reason: event.reason || '',
+          })
+          if (event.running) {
+            setRestartingServer(false)
+            setTurnError((prev) =>
+              /agy server|shared server|unreachable|restart/i.test(prev) ? '' : prev,
+            )
+          }
         } else if (event.type === 'session.list_updated') {
           scheduleSessionsRefresh()
         } else if (event.type === 'workspaces.updated') {
@@ -544,10 +574,23 @@ export default function App() {
     }
   }
 
-  const handleForceRestartServer = async () => {
+  const handleServerControl = async (action: 'start' | 'restart' | 'force_restart') => {
     setRestartingServer(true)
+    setAgyServer((prev) => ({
+      ...prev,
+      known: true,
+      running: false,
+      recovering: true,
+      reason: `Running ${action}...`,
+    }))
     try {
-      const res = await api.controlServer('force_restart')
+      const res = await api.controlServer(action)
+      setAgyServer({
+        known: true,
+        running: res.ok,
+        recovering: false,
+        reason: res.output || '',
+      })
       if (res.ok) {
         setTurnError('')
         void fetchSessions()
@@ -555,11 +598,15 @@ export default function App() {
         setTurnError(res.output || 'Failed to restart agy server.')
       }
     } catch (err) {
-      setTurnError(err instanceof Error ? err.message : 'Failed to restart agy server.')
+      const msg = err instanceof Error ? err.message : 'Failed to restart agy server.'
+      setAgyServer((prev) => ({ ...prev, recovering: false, reason: msg }))
+      setTurnError(msg)
     } finally {
       setRestartingServer(false)
     }
   }
+
+  const handleForceRestartServer = () => handleServerControl('force_restart')
 
   const isServerError = /agy server|shared server|unreachable|restart/i.test(turnError)
 
@@ -791,7 +838,44 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Always-visible agy server status pill */}
+            <button
+              type="button"
+              onClick={() => setStatusOpen(true)}
+              title={
+                agyServer.recovering
+                  ? 'agy server is restarting...'
+                  : agyServer.running
+                    ? 'agy server: running (click for details)'
+                    : `agy server offline: ${agyServer.reason || 'click to manage'}`
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                agyServer.recovering
+                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                  : agyServer.running
+                    ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    : 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400'
+              }`}
+            >
+              {agyServer.recovering ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    agyServer.running ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'
+                  }`}
+                />
+              )}
+              <span>
+                {agyServer.recovering
+                  ? 'Restarting...'
+                  : agyServer.running
+                    ? 'agy server'
+                    : 'agy offline'}
+              </span>
+            </button>
+
             {!isNewChat && (
               <button
                 type="button"
@@ -966,6 +1050,60 @@ export default function App() {
       />
 
       <StatusDrawer open={statusOpen} onClose={() => setStatusOpen(false)} />
+
+      {/* Floating agy server Down / Waiting Restart Pop-up */}
+      {agyServer.known && !agyServer.running && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[380px] max-w-[calc(100vw-2rem)] rounded-2xl border border-amber-500/30 bg-[var(--bg-surface)] p-4 shadow-2xl">
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                agyServer.recovering
+                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                  : 'bg-red-500/15 text-red-600 dark:text-red-400'
+              }`}
+            >
+              {agyServer.recovering ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <AlertCircle className="w-4 h-4" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                {agyServer.recovering
+                  ? 'Waiting for agy server restart...'
+                  : 'agy server is offline'}
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)] break-words">
+                {agyServer.recovering
+                  ? 'Auto-recovery is restarting the shared agy server. Please wait a moment.'
+                  : agyServer.reason || 'Shared agy server stopped or became unreachable.'}
+              </p>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={restartingServer}
+                  onClick={() => void handleServerControl('start')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50 text-[var(--text-primary)] transition-colors"
+                >
+                  <RotateCw className={`w-3 h-3 ${restartingServer ? 'animate-spin' : ''}`} />
+                  <span>Restart</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={restartingServer}
+                  onClick={() => void handleServerControl('force_restart')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#d97757] hover:bg-[#c76444] disabled:opacity-50 text-white transition-colors"
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>{restartingServer ? 'Restarting...' : 'Force Restart'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Floating Update Available Pop-up */}
       {updateInfo?.update_available &&

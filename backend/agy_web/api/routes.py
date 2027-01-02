@@ -36,7 +36,14 @@ from ..core.cli_exec import run_agy_command
 from ..core.history import load_conversation_messages
 from ..core.runner import SessionRunnerManager
 from ..core.sessions import delete_conversation, invalidate_sessions_cache, is_valid_conversation_id, list_conversations
-from ..core.status import format_uptime, get_agy_server_status, get_agy_usage, list_agy_models, manage_agy_server
+from ..core.status import (
+    fast_probe_agy_server,
+    format_uptime,
+    get_agy_server_status,
+    get_agy_usage,
+    list_agy_models,
+    manage_agy_server,
+)
 from ..core.updater import get_update_status, perform_update
 from ..core.workspaces import WorkspaceStore
 from .ws import ConnectionManager
@@ -504,13 +511,45 @@ async def get_usage(request: Request, refresh: bool = Query(default=False)) -> d
     return await get_agy_usage(config.agy_bin, force_refresh=refresh)
 
 
+@router.get("/api/server/health", dependencies=[Depends(require_auth)])
+async def server_fast_health(request: Request) -> dict[str, Any]:
+    config: WebConfig = request.app.state.config
+    ok, reason = fast_probe_agy_server(config.brain_dir)
+    return {
+        "running": ok,
+        "recovering": bool(getattr(request.app.state, "server_recovering", False)),
+        "reason": reason,
+    }
+
+
 @router.post("/api/server/{action}", dependencies=[Depends(require_auth)])
 async def control_agy_server(action: str, request: Request) -> dict[str, Any]:
     if action not in ("start", "restart", "force_restart"):
         raise HTTPException(status_code=400, detail="Invalid server action.")
     config: WebConfig = request.app.state.config
     ws_hub: ConnectionManager = request.app.state.ws_hub
-    result = await manage_agy_server(action, agy_bin=config.agy_bin, brain_dir=config.brain_dir)
+    request.app.state.server_recovering = True
+    await ws_hub.broadcast(
+        {
+            "type": "server.status",
+            "running": False,
+            "recovering": True,
+            "reason": f"Manual {action} requested...",
+        }
+    )
+    try:
+        result = await manage_agy_server(action, agy_bin=config.agy_bin, brain_dir=config.brain_dir)
+    finally:
+        request.app.state.server_recovering = False
+
+    await ws_hub.broadcast(
+        {
+            "type": "server.status",
+            "running": bool(result.get("ok")),
+            "recovering": False,
+            "reason": result.get("output", ""),
+        }
+    )
     invalidate_sessions_cache()
     await ws_hub.broadcast({"type": "session.list_updated"})
     return result
@@ -557,10 +596,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     await ws_hub.connect(websocket)
     try:
+        srv_ok, srv_reason = fast_probe_agy_server(config.brain_dir)
         await websocket.send_json(
             {
                 "type": "connected",
                 "running_ids": manager.running_conversation_ids(),
+                "agy_server_running": srv_ok,
+                "agy_server_recovering": bool(getattr(websocket.app.state, "server_recovering", False)),
+                "agy_server_reason": srv_reason,
             }
         )
         while True:

@@ -31,28 +31,75 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
     runner_manager = SessionRunnerManager(config=cfg, emit=ws_hub.broadcast)
     workspace_store = WorkspaceStore()
 
+    app.state.server_recovering = False
+
     async def _agy_watchdog() -> None:
-        interval = max(10, cfg.watchdog_interval)
+        # Fast probe is <2ms (PID + TCP socket), so polling every 10s uses ~0% CPU
+        probe_interval = min(10, max(5, cfg.watchdog_interval))
+        recovery_cooldown = max(25.0, float(cfg.watchdog_interval))
         last_recovery_attempt = 0.0
-        # Brief initial delay so startup stays instant
-        await asyncio.sleep(3.0)
+        last_reported_running: Optional[bool] = None
+        await asyncio.sleep(2.0)
         while True:
             try:
                 ok, reason = fast_probe_agy_server(cfg.brain_dir)
-                if not ok:
+                if ok:
+                    if last_reported_running is False:
+                        await ws_hub.broadcast(
+                            {
+                                "type": "server.status",
+                                "running": True,
+                                "recovering": False,
+                                "reason": reason,
+                            }
+                        )
+                    last_reported_running = True
+                else:
+                    last_reported_running = False
                     now = time.time()
-                    if (now - last_recovery_attempt) >= max(30.0, float(interval)):
+                    if (now - last_recovery_attempt) >= recovery_cooldown and not app.state.server_recovering:
                         last_recovery_attempt = now
+                        app.state.server_recovering = True
                         logger.warning("Watchdog detected unhealthy agy server: %s", reason)
-                        recovered, _ = await ensure_agy_server_running(cfg.agy_bin, cfg.brain_dir)
+                        await ws_hub.broadcast(
+                            {
+                                "type": "server.status",
+                                "running": False,
+                                "recovering": True,
+                                "reason": reason,
+                            }
+                        )
+                        try:
+                            recovered, rec_msg = await ensure_agy_server_running(cfg.agy_bin, cfg.brain_dir)
+                        finally:
+                            app.state.server_recovering = False
+
+                        last_reported_running = recovered
+                        await ws_hub.broadcast(
+                            {
+                                "type": "server.status",
+                                "running": recovered,
+                                "recovering": False,
+                                "reason": rec_msg,
+                            }
+                        )
                         if recovered:
                             invalidate_sessions_cache()
                             await ws_hub.broadcast({"type": "session.list_updated"})
+                    else:
+                        await ws_hub.broadcast(
+                            {
+                                "type": "server.status",
+                                "running": False,
+                                "recovering": bool(app.state.server_recovering),
+                                "reason": reason,
+                            }
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Watchdog check error")
-            await asyncio.sleep(interval)
+            await asyncio.sleep(probe_interval)
 
     async def _auto_updater() -> None:
         interval = max(300, cfg.auto_update_interval)
