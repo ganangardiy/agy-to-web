@@ -3,12 +3,16 @@ export interface AuthState {
   auth_enabled: boolean
   default_cwd: string
   setup_required?: boolean
+  hostname?: string
 }
 
 export interface SetupStatus {
   setup_required: boolean
+  hostname?: string
   agy_bin: string
   agy_found: boolean
+  agy_logged_in?: boolean
+  install_command?: string
   agy_server: {
     running: boolean
     exit_code: number

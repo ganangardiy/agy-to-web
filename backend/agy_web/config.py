@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -50,6 +51,7 @@ class WebConfig:
     history_limit: int = 80
     watchdog_interval: int = 30
     auto_update_interval: int = 0
+    app_title: str = ""
     static_dir: str = ""
     env_file_path: str = ""
     setup_required: bool = False
@@ -98,6 +100,7 @@ class WebConfig:
             history_limit=max(1, int(os.getenv("AGY_HISTORY_LIMIT", "80"))),
             watchdog_interval=max(0, int(os.getenv("AGY_WATCHDOG_INTERVAL", "30"))),
             auto_update_interval=max(0, int(os.getenv("AUTO_UPDATE_INTERVAL", "0"))),
+            app_title=os.getenv("APP_TITLE", "").strip() or socket.gethostname() or "Agy to Web",
             static_dir=static_dir,
             env_file_path=str(target_env),
             setup_required=setup_required,

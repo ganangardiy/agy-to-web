@@ -39,6 +39,15 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   authMe: () => apiFetch<AuthState>('/api/auth/me'),
   setupStatus: () => apiFetch<SetupStatus>('/api/setup/status'),
+  setupInstallAgy: () =>
+    apiFetch<{ ok: boolean; exit_code: number; agy_bin: string; agy_found: boolean; output: string }>(
+      '/api/setup/install-agy',
+      { method: 'POST' },
+    ),
+  setupStartServer: () =>
+    apiFetch<{ ok: boolean; output: string }>('/api/setup/start-server', {
+      method: 'POST',
+    }),
   setupComplete: (payload: {
     host: string
     port: number

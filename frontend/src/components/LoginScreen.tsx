@@ -3,10 +3,11 @@ import { Lock, Sparkles, ArrowRight } from 'lucide-react'
 import { api } from '../api/client'
 
 interface LoginScreenProps {
+  title: string
   onSuccess: () => void
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({ title, onSuccess }) => {
   const [passcode, setPasscode] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -33,7 +34,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
           <div className="w-11 h-11 rounded-xl bg-[#d97757]/12 text-[#d97757] flex items-center justify-center mb-3">
             <Sparkles className="w-6 h-6" />
           </div>
-          <h1 className="text-xl font-semibold tracking-tight font-serif">Agy to Web</h1>
+          <h1 className="text-xl font-semibold tracking-tight font-serif">{title}</h1>
           <p className="text-xs text-[var(--text-secondary)] mt-1">
             Enter your passcode to continue
           </p>

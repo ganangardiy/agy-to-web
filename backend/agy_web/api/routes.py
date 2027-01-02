@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets
+import socket
 from pathlib import Path
 from typing import Any, Optional
 
@@ -30,6 +32,7 @@ from ..auth import (
 )
 from ..config import WebConfig, detect_agy_bin, project_root
 from ..core.artifacts import list_artifacts, resolve_artifact_file
+from ..core.cli_exec import run_agy_command
 from ..core.history import load_conversation_messages
 from ..core.runner import SessionRunnerManager
 from ..core.sessions import delete_conversation, invalidate_sessions_cache, is_valid_conversation_id, list_conversations
@@ -83,12 +86,17 @@ class SetupCompleteRequest(BaseModel):
 @router.get("/api/auth/me")
 async def auth_me(request: Request) -> dict[str, Any]:
     config: WebConfig = request.app.state.config
+    hostname = config.app_title or socket.gethostname() or "Agy to Web"
     return {
         "authenticated": is_request_authenticated(request, config),
         "auth_enabled": config.auth_enabled,
         "default_cwd": config.cwd,
         "setup_required": config.setup_required,
+        "hostname": hostname,
     }
+
+
+AGY_INSTALL_CMD = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 
 
 @router.get("/api/setup/status")
@@ -101,20 +109,78 @@ async def setup_status(request: Request) -> dict[str, Any]:
         )
     agy_bin = detect_agy_bin(config.agy_bin)
     agy_found = os.path.isfile(agy_bin) and os.access(agy_bin, os.X_OK)
-    agy_server = await get_agy_server_status(agy_bin) if agy_found else {
+    agy_logged_in = False
+    if agy_found:
+        rc_login, _, _ = await run_agy_command(agy_bin, ["login", "--status"], timeout=15.0)
+        agy_logged_in = rc_login == 0
+    agy_server = await get_agy_server_status(agy_bin, force_refresh=True) if agy_found else {
         "running": False,
         "exit_code": 127,
         "output": "agy binary not found",
     }
     return {
         "setup_required": True,
+        "hostname": config.app_title or socket.gethostname() or "Agy to Web",
         "agy_bin": agy_bin,
         "agy_found": agy_found,
+        "agy_logged_in": agy_logged_in,
+        "install_command": AGY_INSTALL_CMD,
         "agy_server": agy_server,
         "default_host": config.host,
         "default_port": config.port,
         "default_cwd": config.cwd,
     }
+
+
+@router.post("/api/setup/install-agy")
+async def setup_install_agy(request: Request) -> dict[str, Any]:
+    config: WebConfig = request.app.state.config
+    if not config.setup_required:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setup has already been completed.",
+        )
+    proc = await asyncio.create_subprocess_exec(
+        "bash",
+        "-c",
+        AGY_INSTALL_CMD,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=180.0)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise HTTPException(status_code=504, detail="agy CLI installation timed out.")
+
+    out = (stdout_b or b"").decode("utf-8", errors="replace").strip()
+    err = (stderr_b or b"").decode("utf-8", errors="replace").strip()
+    combined = "\n".join(p for p in (out, err) if p).strip()
+
+    new_bin = detect_agy_bin("")
+    found = os.path.isfile(new_bin) and os.access(new_bin, os.X_OK)
+    if found:
+        config.agy_bin = new_bin
+
+    return {
+        "ok": proc.returncode == 0 and found,
+        "exit_code": proc.returncode or 0,
+        "agy_bin": new_bin,
+        "agy_found": found,
+        "output": combined[-1200:],
+    }
+
+
+@router.post("/api/setup/start-server")
+async def setup_start_server(request: Request) -> dict[str, Any]:
+    config: WebConfig = request.app.state.config
+    if not config.setup_required:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Setup has already been completed.",
+        )
+    return await manage_agy_server("start", agy_bin=config.agy_bin, brain_dir=config.brain_dir)
 
 
 @router.post("/api/setup/complete")

@@ -647,6 +647,12 @@ export default function App() {
     }
   }
 
+  const appTitle = auth?.hostname || 'Agy to Web'
+
+  useEffect(() => {
+    document.title = appTitle
+  }, [appTitle])
+
   if (auth === null) {
     return (
       <div className="h-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-muted)] text-sm gap-2">
@@ -657,11 +663,11 @@ export default function App() {
   }
 
   if (auth.setup_required) {
-    return <OnboardingWizard onComplete={() => void loadAuth()} />
+    return <OnboardingWizard hostname={appTitle} onComplete={() => void loadAuth()} />
   }
 
   if (!auth.authenticated) {
-    return <LoginScreen onSuccess={() => void loadAuth()} />
+    return <LoginScreen title={appTitle} onSuccess={() => void loadAuth()} />
   }
 
   return (
@@ -669,6 +675,7 @@ export default function App() {
       {/* Desktop Sidebar */}
       <div className={`hidden md:block shrink-0 transition-all duration-200 ${desktopSidebarOpen ? 'w-[264px]' : 'w-0 overflow-hidden'}`}>
         <Sidebar
+          appTitle={appTitle}
           sessions={sessions}
           workspaces={workspaces}
           assignments={assignments}
@@ -704,6 +711,7 @@ export default function App() {
         >
           <div className="h-full" onClick={(e) => e.stopPropagation()}>
             <Sidebar
+              appTitle={appTitle}
               sessions={sessions}
               workspaces={workspaces}
               assignments={assignments}

@@ -21,6 +21,7 @@ import {
 import type { SessionInfo, Workspace } from '../types'
 
 interface SidebarProps {
+  appTitle: string
   sessions: SessionInfo[]
   workspaces: Workspace[]
   assignments: Record<string, string>
@@ -61,6 +62,7 @@ function getDateGroup(modified: string): string {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  appTitle,
   sessions,
   workspaces,
   assignments,
@@ -187,9 +189,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onNewChat}
-          className="font-serif text-[17px] font-medium tracking-tight text-[var(--text-primary)] hover:opacity-80 transition-opacity pl-1"
+          className="font-serif text-[17px] font-medium tracking-tight text-[var(--text-primary)] hover:opacity-80 transition-opacity pl-1 truncate"
+          title={appTitle}
         >
-          Agy to Web
+          {appTitle}
         </button>
 
         <button
