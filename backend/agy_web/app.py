@@ -31,8 +31,6 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
     runner_manager = SessionRunnerManager(config=cfg, emit=ws_hub.broadcast)
     workspace_store = WorkspaceStore()
 
-    app.state.server_recovering = False
-
     async def _agy_watchdog() -> None:
         # Fast probe is <2ms (PID + TCP socket), so polling every 10s uses ~0% CPU
         probe_interval = min(10, max(5, cfg.watchdog_interval))
@@ -155,6 +153,7 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
     app.state.ws_hub = ws_hub
     app.state.runner_manager = runner_manager
     app.state.workspace_store = workspace_store
+    app.state.server_recovering = False
     app.state.started_at = time.time()
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)
