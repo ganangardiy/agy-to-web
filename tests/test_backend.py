@@ -115,6 +115,56 @@ def test_parse_chat_messages_groups_thinking_tools_and_text():
     assert msgs[1].tool_calls[0].summary == "/tmp/a.py"
 
 
+def test_parse_chat_messages_extracts_latest_steps():
+    entries = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": "<USER_REQUEST>Build it</USER_REQUEST>",
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "tool_calls": [
+                {
+                    "name": "update_steps",
+                    "args": {
+                        "steps": [
+                            {"title": "Step A", "status": "in_progress"},
+                            {"title": "Step B", "status": "pending"},
+                        ]
+                    },
+                }
+            ],
+        },
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "tool_calls": [
+                {
+                    "name": "update_steps",
+                    "args": {
+                        "steps": [
+                            {"title": "Step A", "status": "done"},
+                            {"title": "Step B", "status": "done"},
+                        ]
+                    },
+                }
+            ],
+            "content": "All done!",
+        },
+    ]
+    msgs = parse_chat_messages(entries)
+    assert len(msgs) == 2
+    assert len(msgs[1].steps) == 2
+    assert msgs[1].steps[0].status == "done"
+    assert msgs[1].steps[1].title == "Step B"
+    assert msgs[1].tool_calls == []
+
+
 def test_history_pagination_and_artifacts_safety(tmp_path: Path):
     conv_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     logs_dir = tmp_path / conv_id / ".system_generated" / "logs"

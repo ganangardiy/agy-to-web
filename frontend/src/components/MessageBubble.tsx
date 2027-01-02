@@ -1,6 +1,15 @@
 import React, { useState } from 'react'
-import { ChevronDown, ChevronRight, Terminal, Loader2 } from 'lucide-react'
-import type { ChatMessage, LiveSnapshot } from '../types'
+import {
+  ChevronDown,
+  ChevronRight,
+  Terminal,
+  Loader2,
+  CheckCircle2,
+  Circle,
+  XCircle,
+  MinusCircle,
+} from 'lucide-react'
+import type { ChatMessage, LiveSnapshot, StepItem } from '../types'
 import { MarkdownRenderer } from './MarkdownRenderer'
 
 interface MessageBubbleProps {
@@ -12,6 +21,78 @@ function formatTime(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+const StepsChecklist: React.FC<{ steps: StepItem[]; isLive?: boolean }> = ({ steps, isLive }) => {
+  const [open, setOpen] = useState(Boolean(isLive))
+  if (!steps || steps.length === 0) return null
+
+  const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length
+  const total = steps.length
+  const hasRunning = steps.some((s) => s.status === 'in_progress')
+  const hasFailed = steps.some((s) => s.status === 'failed')
+  const allDone = doneCount === total && !hasFailed
+
+  return (
+    <div className="mb-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
+      >
+        <span className="inline-flex items-center gap-2 min-w-0 font-medium text-[var(--text-primary)]">
+          {hasRunning || isLive ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757] shrink-0" />
+          ) : hasFailed ? (
+            <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+          ) : allDone ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+          ) : (
+            <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          )}
+          <span>
+            Steps · {doneCount}/{total}
+          </span>
+        </span>
+        {open ? (
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        )}
+      </button>
+
+      {open && (
+        <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-subtle)]/70 space-y-1.5">
+          {steps.map((step, idx) => (
+            <div key={`${idx}-${step.title}`} className="flex items-start gap-2 text-xs">
+              {step.status === 'done' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              ) : step.status === 'in_progress' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757] shrink-0 mt-0.5" />
+              ) : step.status === 'failed' ? (
+                <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+              ) : step.status === 'skipped' ? (
+                <MinusCircle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+              ) : (
+                <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+              )}
+              <span
+                className={
+                  step.status === 'in_progress'
+                    ? 'text-[var(--text-primary)] font-medium'
+                    : step.status === 'done' || step.status === 'skipped'
+                      ? 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-muted)]'
+                }
+              >
+                {step.title}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 const ActivityDisclosure: React.FC<{
@@ -86,6 +167,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({ message
 
   return (
     <div className="py-4 group">
+      {message.steps && message.steps.length > 0 && (
+        <StepsChecklist steps={message.steps} />
+      )}
       <ActivityDisclosure thinking={message.thinking} toolCalls={message.tool_calls} />
       {message.text ? (
         <MarkdownRenderer content={message.text} />
@@ -104,9 +188,11 @@ export const LiveAssistantBubble: React.FC<{ snapshot: LiveSnapshot | null }> = 
   const hasContent = Boolean(snapshot?.text)
   const thinking = snapshot?.thinking ?? []
   const toolCalls = snapshot?.tool_calls ?? []
+  const steps = snapshot?.steps ?? []
 
   return (
     <div className="py-4">
+      {steps.length > 0 && <StepsChecklist steps={steps} isLive />}
       <ActivityDisclosure thinking={thinking} toolCalls={toolCalls} isLive />
       {hasContent ? (
         <MarkdownRenderer content={snapshot!.text} />

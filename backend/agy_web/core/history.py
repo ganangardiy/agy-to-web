@@ -26,6 +26,12 @@ class ToolCallSummary:
 
 
 @dataclass
+class StepItem:
+    title: str
+    status: str  # pending | in_progress | done | skipped | failed
+
+
+@dataclass
 class ChatMessage:
     id: str
     role: str  # "user" or "assistant"
@@ -35,6 +41,7 @@ class ChatMessage:
     model: str = ""
     thinking: list[str] = field(default_factory=list)
     tool_calls: list[ToolCallSummary] = field(default_factory=list)
+    steps: list[StepItem] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -46,6 +53,7 @@ class ChatMessage:
             "model": self.model,
             "thinking": self.thinking,
             "tool_calls": [asdict(tc) for tc in self.tool_calls],
+            "steps": [asdict(s) for s in self.steps],
         }
 
 
@@ -54,6 +62,26 @@ def extract_user_text(raw: str) -> str:
     if match:
         return match.group(1).strip()
     return raw.strip()
+
+
+def extract_steps_from_tool_call(tc: Any) -> Optional[list[StepItem]]:
+    if not isinstance(tc, dict) or tc.get("name") != "update_steps":
+        return None
+    args = tc.get("args")
+    if not isinstance(args, dict):
+        return None
+    raw_steps = args.get("steps")
+    if not isinstance(raw_steps, list):
+        return None
+    parsed: list[StepItem] = []
+    for item in raw_steps:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        status = str(item.get("status") or "pending").strip()
+        if title:
+            parsed.append(StepItem(title=title, status=status))
+    return parsed if parsed else None
 
 
 def summarize_tool_call(tc: Any, step_index: int = 0) -> Optional[ToolCallSummary]:
@@ -173,7 +201,12 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
         nonlocal current_assistant, text_parts
         if current_assistant is not None:
             current_assistant.text = "\n\n".join(text_parts).strip()
-            if current_assistant.text or current_assistant.tool_calls or current_assistant.thinking:
+            if (
+                current_assistant.text
+                or current_assistant.tool_calls
+                or current_assistant.thinking
+                or current_assistant.steps
+            ):
                 messages.append(current_assistant)
         current_assistant = None
         text_parts = []
@@ -225,6 +258,10 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
             raw_tools = entry.get("tool_calls")
             if isinstance(raw_tools, list):
                 for tc in raw_tools:
+                    parsed_steps = extract_steps_from_tool_call(tc)
+                    if parsed_steps is not None:
+                        current_assistant.steps = parsed_steps
+                        continue
                     summary = summarize_tool_call(tc, step_index=step_index)
                     if summary:
                         current_assistant.tool_calls.append(summary)

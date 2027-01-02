@@ -18,7 +18,12 @@ from typing import Any, Awaitable, Callable, Optional
 from ..config import WebConfig, detect_agy_bin
 from .ansi import clean_terminal_output
 from .cli_exec import build_agy_env
-from .history import read_transcript_entries, resolve_transcript_path, summarize_tool_call
+from .history import (
+    extract_steps_from_tool_call,
+    read_transcript_entries,
+    resolve_transcript_path,
+    summarize_tool_call,
+)
 from .sessions import invalidate_sessions_cache
 from .status import ensure_agy_server_running
 
@@ -115,6 +120,7 @@ def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
     turn_texts: list[str] = []
     thinking: list[str] = []
     tool_calls: list[dict[str, Any]] = []
+    steps: list[dict[str, Any]] = []
     model = ""
     latest_step = -1
 
@@ -131,6 +137,10 @@ def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
             raw_tools = e.get("tool_calls")
             if isinstance(raw_tools, list):
                 for tc in raw_tools:
+                    parsed_steps = extract_steps_from_tool_call(tc)
+                    if parsed_steps is not None:
+                        steps = [asdict(s) for s in parsed_steps]
+                        continue
                     s = summarize_tool_call(tc, step_index=step_idx if isinstance(step_idx, int) else 0)
                     if s:
                         tool_calls.append(asdict(s))
@@ -142,6 +152,7 @@ def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
         "text": "\n\n".join(turn_texts).strip(),
         "thinking": thinking,
         "tool_calls": tool_calls,
+        "steps": steps,
         "model": model,
         "step_index": latest_step,
     }
@@ -377,7 +388,8 @@ class AgyRunner:
 
                 snapshot = _extract_turn_snapshot(after_user)
                 last_snapshot = snapshot
-                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}"
+                steps_sig = ",".join(s.get("status", "") for s in snapshot.get("steps", []))
+                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}:{steps_sig}"
                 if sig != last_signature and on_update:
                     last_signature = sig
                     await on_update(snapshot)
@@ -505,7 +517,8 @@ class AgyRunner:
 
                 snapshot = _extract_turn_snapshot(after_user)
                 last_snapshot = snapshot
-                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}"
+                steps_sig = ",".join(s.get("status", "") for s in snapshot.get("steps", []))
+                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}:{steps_sig}"
                 if sig != last_signature and on_update:
                     last_signature = sig
                     await on_update(conversation_id, snapshot)

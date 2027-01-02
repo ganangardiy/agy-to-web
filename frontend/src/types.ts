@@ -38,6 +38,11 @@ export interface ToolCallSummary {
   step_index: number
 }
 
+export interface StepItem {
+  title: string
+  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -47,12 +52,14 @@ export interface ChatMessage {
   model?: string
   thinking: string[]
   tool_calls: ToolCallSummary[]
+  steps?: StepItem[]
 }
 
 export interface LiveSnapshot {
   text: string
   thinking: string[]
   tool_calls: ToolCallSummary[]
+  steps?: StepItem[]
   model: string
   step_index: number
 }
