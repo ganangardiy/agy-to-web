@@ -619,6 +619,31 @@ export default function App() {
     }
   }
 
+  const handleAnswerQuestion = useCallback(
+    async (prompt: string, optionIndices?: number[]) => {
+      const cid = activeIdRef.current
+      if (!cid) return
+      setTurnError('')
+      try {
+        await api.answerQuestion(cid, prompt, optionIndices)
+      } catch (err) {
+        setTurnError(err instanceof Error ? err.message : 'Failed to submit answer')
+      }
+    },
+    [],
+  )
+
+  const handleSendConfirmation = useCallback(async (text: string) => {
+    const cid = activeIdRef.current
+    if (!cid) return
+    setTurnError('')
+    try {
+      await api.sendPtyInput(cid, text)
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to send confirmation')
+    }
+  }, [])
+
   const handleLogout = async () => {
     await api.logout()
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev))
@@ -991,10 +1016,22 @@ export default function App() {
                     No messages in this session yet. Send a message below to get started.
                   </div>
                 ) : (
-                  messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
+                  messages.map((msg) => (
+                    <MessageBubble
+                      key={msg.id}
+                      message={msg}
+                      onAnswerQuestion={handleAnswerQuestion}
+                    />
+                  ))
                 )}
 
-                {activeIsRunning && <LiveAssistantBubble snapshot={activeSnapshot} />}
+                {activeIsRunning && (
+                  <LiveAssistantBubble
+                    snapshot={activeSnapshot}
+                    onAnswerQuestion={handleAnswerQuestion}
+                    onSendConfirmation={handleSendConfirmation}
+                  />
+                )}
 
                 {turnError && (
                   <div className="my-3 p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs space-y-2.5">

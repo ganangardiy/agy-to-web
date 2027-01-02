@@ -82,6 +82,15 @@ class AssignWorkspaceRequest(BaseModel):
     workspace_id: Optional[str] = None
 
 
+class AnswerQuestionRequest(BaseModel):
+    prompt: str = Field(min_length=1)
+    option_indices: Optional[list[int]] = None
+
+
+class PtyInputRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=256)
+
+
 class SetupCompleteRequest(BaseModel):
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=8797, ge=1, le=65535)
@@ -369,6 +378,36 @@ async def stop_session_turn(conversation_id: str, request: Request) -> dict[str,
     manager: SessionRunnerManager = request.app.state.runner_manager
     stopped = await manager.stop_session(conversation_id)
     return {"ok": True, "stopped": stopped}
+
+
+@router.post("/api/sessions/{conversation_id}/answer", dependencies=[Depends(require_auth)])
+async def answer_session_question(
+    conversation_id: str,
+    body: AnswerQuestionRequest,
+    request: Request,
+) -> dict[str, Any]:
+    manager: SessionRunnerManager = request.app.state.runner_manager
+    try:
+        return await manager.answer_question(
+            conversation_id=conversation_id,
+            prompt=body.prompt.strip(),
+            option_indices=body.option_indices,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/api/sessions/{conversation_id}/input", dependencies=[Depends(require_auth)])
+async def send_session_pty_input(
+    conversation_id: str,
+    body: PtyInputRequest,
+    request: Request,
+) -> dict[str, Any]:
+    manager: SessionRunnerManager = request.app.state.runner_manager
+    sent = manager.send_pty_input(conversation_id, body.text)
+    if not sent:
+        raise HTTPException(status_code=409, detail="No active terminal prompt for this session.")
+    return {"ok": True}
 
 
 @router.delete("/api/sessions/{conversation_id}", dependencies=[Depends(require_auth)])

@@ -113,6 +113,27 @@ export const api = {
       { method: 'POST' },
     ),
 
+  answerQuestion: (conversationId: string, prompt: string, optionIndices?: number[]) =>
+    apiFetch<{ ok: boolean; mode: string }>(
+      `/api/sessions/${encodeURIComponent(conversationId)}/answer`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt,
+          option_indices: optionIndices,
+        }),
+      },
+    ),
+
+  sendPtyInput: (conversationId: string, text: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(conversationId)}/input`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      },
+    ),
+
   deleteSession: (conversationId: string) =>
     apiFetch<{ ok: boolean; conversation_id: string }>(
       `/api/sessions/${encodeURIComponent(conversationId)}`,

@@ -43,6 +43,18 @@ export interface StepItem {
   status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string
 }
 
+export interface QuestionItem {
+  question: string
+  options: string[]
+  is_multi_select: boolean
+}
+
+export interface QuestionBlock {
+  step_index: number
+  questions: QuestionItem[]
+  answered: boolean
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -53,6 +65,7 @@ export interface ChatMessage {
   thinking: string[]
   tool_calls: ToolCallSummary[]
   steps?: StepItem[]
+  question_block?: QuestionBlock | null
 }
 
 export interface LiveSnapshot {
@@ -60,6 +73,8 @@ export interface LiveSnapshot {
   thinking: string[]
   tool_calls: ToolCallSummary[]
   steps?: StepItem[]
+  question_block?: QuestionBlock | null
+  pending_confirmation?: string | null
   model: string
   step_index: number
 }

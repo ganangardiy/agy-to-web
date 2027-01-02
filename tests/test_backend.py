@@ -165,6 +165,49 @@ def test_parse_chat_messages_extracts_latest_steps():
     assert msgs[1].tool_calls == []
 
 
+def test_parse_chat_messages_extracts_ask_question_state():
+    entries = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": "<USER_REQUEST>Deploy app</USER_REQUEST>",
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "tool_calls": [
+                {
+                    "name": "ask_question",
+                    "args": {
+                        "questions": [
+                            {
+                                "question": "Which target?",
+                                "options": ["(Recommended) Local", "Docker"],
+                                "is_multi_select": False,
+                            }
+                        ]
+                    },
+                }
+            ],
+        },
+    ]
+    msgs = parse_chat_messages(entries)
+    assert len(msgs) == 2
+    qb = msgs[1].question_block
+    assert qb is not None
+    assert qb.answered is False
+    assert qb.questions[0].question == "Which target?"
+    assert len(qb.questions[0].options) == 2
+
+    # Once a subsequent GENERIC answer step appears, answered becomes True
+    entries.append({"step_index": 2, "type": "GENERIC", "source": "MODEL", "content": "A1: (Recommended) Local"})
+    msgs2 = parse_chat_messages(entries)
+    assert msgs2[1].question_block is not None
+    assert msgs2[1].question_block.answered is True
+
+
 def test_history_pagination_and_artifacts_safety(tmp_path: Path):
     conv_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     logs_dir = tmp_path / conv_id / ".system_generated" / "logs"

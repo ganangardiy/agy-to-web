@@ -19,6 +19,7 @@ from ..config import WebConfig, detect_agy_bin
 from .ansi import clean_terminal_output
 from .cli_exec import build_agy_env
 from .history import (
+    extract_questions_from_tool_call,
     extract_steps_from_tool_call,
     read_transcript_entries,
     resolve_transcript_path,
@@ -116,19 +117,34 @@ class _TranscriptTailer:
         return self.entries
 
 
+_CONFIRM_RE = re.compile(
+    r"(\[y/n\]|\(y/n\)|allow once|allow always|deny|approve|permission|confirm.*enter|yes\s*/\s*no)",
+    flags=re.IGNORECASE,
+)
+
+
 def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
     turn_texts: list[str] = []
     thinking: list[str] = []
     tool_calls: list[dict[str, Any]] = []
     steps: list[dict[str, Any]] = []
+    question_block: Optional[dict[str, Any]] = None
     model = ""
     latest_step = -1
 
     for e in after_user:
+        step_idx = e.get("step_index", -1)
+        if isinstance(step_idx, int) and step_idx > latest_step:
+            latest_step = step_idx
+
+        if e.get("type") == "GENERIC" and question_block is not None:
+            if isinstance(step_idx, int) and step_idx > question_block["step_index"]:
+                question_block["answered"] = True
+            continue
+
         if e.get("type") == "PLANNER_RESPONSE" and e.get("source") == "MODEL":
-            step_idx = e.get("step_index", -1)
-            if isinstance(step_idx, int) and step_idx > latest_step:
-                latest_step = step_idx
+            if question_block is not None and isinstance(step_idx, int) and step_idx > question_block["step_index"]:
+                question_block["answered"] = True
             if e.get("model"):
                 model = str(e.get("model"))
             th = e.get("thinking")
@@ -140,6 +156,13 @@ def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
                     parsed_steps = extract_steps_from_tool_call(tc)
                     if parsed_steps is not None:
                         steps = [asdict(s) for s in parsed_steps]
+                        continue
+                    parsed_q = extract_questions_from_tool_call(
+                        tc,
+                        step_index=step_idx if isinstance(step_idx, int) else 0,
+                    )
+                    if parsed_q is not None:
+                        question_block = asdict(parsed_q)
                         continue
                     s = summarize_tool_call(tc, step_index=step_idx if isinstance(step_idx, int) else 0)
                     if s:
@@ -153,6 +176,8 @@ def _extract_turn_snapshot(after_user: list[dict[str, Any]]) -> dict[str, Any]:
         "thinking": thinking,
         "tool_calls": tool_calls,
         "steps": steps,
+        "question_block": question_block,
+        "pending_confirmation": None,
         "model": model,
         "step_index": latest_step,
     }
@@ -185,6 +210,30 @@ class AgyRunner:
     @property
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    def send_input(self, text: str) -> bool:
+        """Write raw keystrokes/input directly to the attached hidden PTY."""
+        if not self.is_running or self._master_fd is None:
+            return False
+        try:
+            os.write(self._master_fd, text.encode("utf-8"))
+            self._pty_chunks = []
+            return True
+        except OSError:
+            return False
+
+    def detect_pty_confirmation(self) -> Optional[str]:
+        if not self._pty_chunks:
+            return None
+        tail = clean_terminal_output(
+            b"".join(self._pty_chunks[-6:]).decode("utf-8", errors="replace")
+        ).strip()
+        if not tail:
+            return None
+        snippet = tail[-320:].strip()
+        if _CONFIRM_RE.search(snippet):
+            return snippet
+        return None
 
     async def stop(self) -> bool:
         """Interrupt the active turn on agy server and disconnect the hidden PTY client."""
@@ -387,9 +436,16 @@ class AgyRunner:
                     continue
 
                 snapshot = _extract_turn_snapshot(after_user)
+                if not snapshot.get("question_block") or snapshot["question_block"].get("answered"):
+                    conf = self.detect_pty_confirmation()
+                    if conf:
+                        snapshot["pending_confirmation"] = conf
                 last_snapshot = snapshot
                 steps_sig = ",".join(s.get("status", "") for s in snapshot.get("steps", []))
-                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}:{steps_sig}"
+                qb = snapshot.get("question_block")
+                q_sig = f"{qb['step_index']}:{qb['answered']}" if qb else ""
+                c_sig = "1" if snapshot.get("pending_confirmation") else "0"
+                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}:{steps_sig}:{q_sig}:{c_sig}"
                 if sig != last_signature and on_update:
                     last_signature = sig
                     await on_update(snapshot)
@@ -516,9 +572,16 @@ class AgyRunner:
                     continue
 
                 snapshot = _extract_turn_snapshot(after_user)
+                if not snapshot.get("question_block") or snapshot["question_block"].get("answered"):
+                    conf = self.detect_pty_confirmation()
+                    if conf:
+                        snapshot["pending_confirmation"] = conf
                 last_snapshot = snapshot
                 steps_sig = ",".join(s.get("status", "") for s in snapshot.get("steps", []))
-                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}:{steps_sig}"
+                qb = snapshot.get("question_block")
+                q_sig = f"{qb['step_index']}:{qb['answered']}" if qb else ""
+                c_sig = "1" if snapshot.get("pending_confirmation") else "0"
+                sig = f"{snapshot['step_index']}:{len(snapshot['text'])}:{len(snapshot['tool_calls'])}:{len(snapshot['thinking'])}:{steps_sig}:{q_sig}:{c_sig}"
                 if sig != last_signature and on_update:
                     last_signature = sig
                     await on_update(conversation_id, snapshot)
@@ -799,6 +862,63 @@ class SessionRunnerManager:
         stopped = await runner.stop()
         await self.emit({"type": "session.list_updated"})
         return stopped
+
+    def send_pty_input(self, conversation_id: str, text: str) -> bool:
+        runner = self._runners.get(conversation_id)
+        if runner is None or not runner.is_running:
+            return False
+        return runner.send_input(text)
+
+    async def answer_question(
+        self,
+        conversation_id: str,
+        prompt: str,
+        option_indices: Optional[list[int]] = None,
+    ) -> dict[str, Any]:
+        """
+        Answer a pending `ask_question` prompt.
+        1. If the runner has a live PTY attached and we have single-select option indices,
+           try answering directly in the TUI PTY and wait briefly to confirm it advanced.
+        2. Otherwise (or if PTY didn't advance), cleanly stop any idle waiting client
+           and submit the structured answer as a regular prompt on `agy server`.
+        """
+        runner = self._runners.get(conversation_id)
+        snap = self._live_snapshots.get(conversation_id)
+        qb = snap.get("question_block") if isinstance(snap, dict) else None
+
+        if (
+            runner is not None
+            and runner.is_running
+            and qb is not None
+            and not qb.get("answered")
+            and option_indices
+            and len(option_indices) == len(qb.get("questions", []))
+            and all(isinstance(i, int) and i >= 0 for i in option_indices)
+            and not any(q.get("is_multi_select") for q in qb.get("questions", []))
+        ):
+            for idx in option_indices:
+                seq = ("\x1b[B" * idx) + "\r"
+                runner.send_input(seq)
+                await asyncio.sleep(0.25)
+
+            # Wait up to 2.5s to verify transcript advanced past ask_question
+            for _ in range(10):
+                await asyncio.sleep(0.25)
+                cur = self._live_snapshots.get(conversation_id)
+                cur_qb = cur.get("question_block") if isinstance(cur, dict) else None
+                if cur is None or (cur_qb and cur_qb.get("answered")):
+                    return {"ok": True, "mode": "pty"}
+
+            # PTY keystrokes didn't advance -> stop waiting PTY and fall back to prompt submission
+            await self.stop_session(conversation_id)
+            await asyncio.sleep(0.3)
+
+        elif runner is not None and runner.is_running:
+            await self.stop_session(conversation_id)
+            await asyncio.sleep(0.3)
+
+        await self.submit_message(conversation_id=conversation_id, prompt=prompt)
+        return {"ok": True, "mode": "prompt"}
 
     async def shutdown_all(self) -> None:
         for cid in list(self._runners.keys()):

@@ -32,6 +32,20 @@ class StepItem:
 
 
 @dataclass
+class QuestionItem:
+    question: str
+    options: list[str] = field(default_factory=list)
+    is_multi_select: bool = False
+
+
+@dataclass
+class QuestionBlock:
+    step_index: int
+    questions: list[QuestionItem] = field(default_factory=list)
+    answered: bool = False
+
+
+@dataclass
 class ChatMessage:
     id: str
     role: str  # "user" or "assistant"
@@ -42,6 +56,7 @@ class ChatMessage:
     thinking: list[str] = field(default_factory=list)
     tool_calls: list[ToolCallSummary] = field(default_factory=list)
     steps: list[StepItem] = field(default_factory=list)
+    question_block: Optional[QuestionBlock] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -54,6 +69,7 @@ class ChatMessage:
             "thinking": self.thinking,
             "tool_calls": [asdict(tc) for tc in self.tool_calls],
             "steps": [asdict(s) for s in self.steps],
+            "question_block": asdict(self.question_block) if self.question_block else None,
         }
 
 
@@ -82,6 +98,30 @@ def extract_steps_from_tool_call(tc: Any) -> Optional[list[StepItem]]:
         if title:
             parsed.append(StepItem(title=title, status=status))
     return parsed if parsed else None
+
+
+def extract_questions_from_tool_call(tc: Any, step_index: int = 0) -> Optional[QuestionBlock]:
+    if not isinstance(tc, dict) or tc.get("name") != "ask_question":
+        return None
+    args = tc.get("args")
+    if not isinstance(args, dict):
+        return None
+    raw_qs = args.get("questions")
+    if not isinstance(raw_qs, list):
+        return None
+    items: list[QuestionItem] = []
+    for q in raw_qs:
+        if not isinstance(q, dict):
+            continue
+        q_text = str(q.get("question") or "").strip()
+        raw_opts = q.get("options")
+        opts = [str(o).strip() for o in raw_opts if str(o).strip()] if isinstance(raw_opts, list) else []
+        multi = bool(q.get("is_multi_select", False))
+        if q_text:
+            items.append(QuestionItem(question=q_text, options=opts, is_multi_select=multi))
+    if not items:
+        return None
+    return QuestionBlock(step_index=step_index, questions=items, answered=False)
 
 
 def summarize_tool_call(tc: Any, step_index: int = 0) -> Optional[ToolCallSummary]:
@@ -206,6 +246,7 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
                 or current_assistant.tool_calls
                 or current_assistant.thinking
                 or current_assistant.steps
+                or current_assistant.question_block is not None
             ):
                 messages.append(current_assistant)
         current_assistant = None
@@ -224,6 +265,8 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
             if isinstance(content, str):
                 text = extract_user_text(content)
                 if text:
+                    if current_assistant is not None and current_assistant.question_block is not None:
+                        current_assistant.question_block.answered = True
                     flush_assistant()
                     messages.append(
                         ChatMessage(
@@ -234,6 +277,9 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
                             created_at=created_at,
                         )
                     )
+        elif entry_type == "GENERIC" and current_assistant is not None and current_assistant.question_block is not None:
+            if step_index > current_assistant.question_block.step_index:
+                current_assistant.question_block.answered = True
         elif entry_type == "PLANNER_RESPONSE" and source == "MODEL":
             if current_assistant is None:
                 current_assistant = ChatMessage(
@@ -245,6 +291,8 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
                     model=str(entry.get("model") or ""),
                 )
             else:
+                if current_assistant.question_block is not None and step_index > current_assistant.question_block.step_index:
+                    current_assistant.question_block.answered = True
                 current_assistant.step_index = step_index
                 if created_at:
                     current_assistant.created_at = created_at
@@ -261,6 +309,10 @@ def parse_chat_messages(entries: list[dict[str, Any]]) -> list[ChatMessage]:
                     parsed_steps = extract_steps_from_tool_call(tc)
                     if parsed_steps is not None:
                         current_assistant.steps = parsed_steps
+                        continue
+                    parsed_q = extract_questions_from_tool_call(tc, step_index=step_index)
+                    if parsed_q is not None:
+                        current_assistant.question_block = parsed_q
                         continue
                     summary = summarize_tool_call(tc, step_index=step_index)
                     if summary:

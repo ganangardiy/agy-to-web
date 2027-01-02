@@ -12,12 +12,16 @@ import {
   FileEdit,
   Brain,
   Wrench,
+  HelpCircle,
+  Send,
+  ShieldAlert,
 } from 'lucide-react'
-import type { ChatMessage, LiveSnapshot, StepItem } from '../types'
+import type { ChatMessage, LiveSnapshot, QuestionBlock, StepItem } from '../types'
 import { MarkdownRenderer } from './MarkdownRenderer'
 
 interface MessageBubbleProps {
   message: ChatMessage
+  onAnswerQuestion?: (prompt: string, optionIndices?: number[]) => Promise<void>
 }
 
 function formatTime(iso: string): string {
@@ -246,7 +250,187 @@ const ActivityDisclosure: React.FC<{
   )
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({ message }) => {
+const QuestionCard: React.FC<{
+  block: QuestionBlock
+  onSubmit?: (prompt: string, optionIndices?: number[]) => Promise<void>
+}> = ({ block, onSubmit }) => {
+  const [selections, setSelections] = useState<Record<number, string[]>>({})
+  const [customInputs, setCustomInputs] = useState<Record<number, string>>({})
+  const [submitting, setSubmitting] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+
+  const interactive = !block.answered && !submitted && Boolean(onSubmit)
+
+  const toggleOption = (qIdx: number, opt: string, isMulti: boolean) => {
+    if (!interactive) return
+    setSelections((prev) => {
+      const cur = prev[qIdx] || []
+      if (isMulti) {
+        return {
+          ...prev,
+          [qIdx]: cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt],
+        }
+      }
+      return { ...prev, [qIdx]: [opt] }
+    })
+    if (!isMulti) {
+      setCustomInputs((prev) => ({ ...prev, [qIdx]: '' }))
+    }
+  }
+
+  const canSubmit = block.questions.every((_, idx) => {
+    const picked = selections[idx] || []
+    const custom = (customInputs[idx] || '').trim()
+    return picked.length > 0 || custom.length > 0
+  })
+
+  const handleSubmit = async () => {
+    if (!onSubmit || !canSubmit || submitting) return
+    setSubmitting(true)
+    try {
+      const lines: string[] = []
+      const indices: number[] = []
+      let allSinglePreset = true
+
+      block.questions.forEach((q, idx) => {
+        const picked = [...(selections[idx] || [])]
+        const custom = (customInputs[idx] || '').trim()
+        if (custom) {
+          picked.push(custom)
+          allSinglePreset = false
+        }
+        if (q.is_multi_select || picked.length !== 1) {
+          allSinglePreset = false
+        } else {
+          const optIdx = q.options.indexOf(picked[0])
+          if (optIdx >= 0) indices.push(optIdx)
+          else allSinglePreset = false
+        }
+        const answerText = picked.join(', ')
+        lines.push(
+          block.questions.length > 1
+            ? `Q${idx + 1}: ${q.question}\nA${idx + 1}: ${answerText}`
+            : answerText,
+        )
+      })
+
+      await onSubmit(lines.join('\n\n'), allSinglePreset ? indices : undefined)
+      setSubmitted(true)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="my-3 rounded-2xl border border-[#d97757]/35 bg-[var(--bg-surface)] p-4 space-y-4 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <HelpCircle className="w-4 h-4 text-[#d97757]" />
+          <span>{interactive ? 'Agy needs your input' : 'Question'}</span>
+        </div>
+        {!interactive && (
+          <span className="text-[11px] text-[var(--text-muted)]">Answered</span>
+        )}
+      </div>
+
+      <div className="space-y-4">
+        {block.questions.map((q, qIdx) => {
+          const picked = selections[qIdx] || []
+          const customVal = customInputs[qIdx] || ''
+          return (
+            <div key={qIdx} className="space-y-2">
+              <div className="text-[13.5px] font-medium text-[var(--text-primary)] leading-snug">
+                {block.questions.length > 1 ? `${qIdx + 1}. ` : ''}
+                {q.question}
+                {q.is_multi_select && (
+                  <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">
+                    (select multiple)
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                {q.options.map((opt, oIdx) => {
+                  const isSelected = picked.includes(opt)
+                  const isRecommended = opt.toLowerCase().includes('(recommended)')
+                  return (
+                    <button
+                      key={oIdx}
+                      type="button"
+                      disabled={!interactive}
+                      onClick={() => toggleOption(qIdx, opt, q.is_multi_select)}
+                      className={`w-full flex items-start gap-2.5 px-3 py-2 rounded-xl border text-left text-xs leading-relaxed transition-colors ${
+                        isSelected
+                          ? 'border-[#d97757] bg-[#d97757]/10 text-[var(--text-primary)] font-medium'
+                          : isRecommended && interactive
+                            ? 'border-[#d97757]/30 bg-[var(--bg-canvas)] hover:border-[#d97757]/60 text-[var(--text-primary)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)]'
+                      } disabled:cursor-default`}
+                    >
+                      <span
+                        className={`w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center border text-[10px] ${
+                          q.is_multi_select ? 'rounded' : 'rounded-full'
+                        } ${
+                          isSelected
+                            ? 'border-[#d97757] bg-[#d97757] text-white'
+                            : 'border-[var(--text-muted)]/50'
+                        }`}
+                      >
+                        {isSelected ? '✓' : oIdx + 1}
+                      </span>
+                      <span className="flex-1 break-words">{opt}</span>
+                    </button>
+                  )
+                })}
+
+                {interactive && (
+                  <input
+                    type="text"
+                    value={customVal}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setCustomInputs((prev) => ({ ...prev, [qIdx]: val }))
+                      if (!q.is_multi_select && val.trim()) {
+                        setSelections((prev) => ({ ...prev, [qIdx]: [] }))
+                      }
+                    }}
+                    placeholder="Or type your own answer..."
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#d97757]"
+                  />
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      {interactive && (
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            disabled={!canSubmit || submitting}
+            onClick={() => void handleSubmit()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#d97757] hover:bg-[#c76444] disabled:opacity-40 text-white text-xs font-medium transition-colors"
+          >
+            {submitting ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Sending...</span>
+              </>
+            ) : (
+              <>
+                <Send className="w-3.5 h-3.5" />
+                <span>Submit Answer</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({ message, onAnswerQuestion }) => {
   if (message.role === 'user') {
     return (
       <div className="flex justify-end py-3 group">
@@ -267,8 +451,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({ message
       <ActivityDisclosure thinking={message.thinking} toolCalls={message.tool_calls} />
       {message.text ? (
         <MarkdownRenderer content={message.text} />
-      ) : (
+      ) : !message.question_block ? (
         <p className="text-xs italic text-[var(--text-muted)]">(Running tools...)</p>
+      ) : null}
+      {message.question_block && (
+        <QuestionCard block={message.question_block} onSubmit={onAnswerQuestion} />
       )}
       <div className="flex items-center gap-2 mt-2 text-[11px] text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity">
         {message.model && <span className="font-mono">{message.model}</span>}
@@ -278,11 +465,17 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({ message
   )
 })
 
-export const LiveAssistantBubble: React.FC<{ snapshot: LiveSnapshot | null }> = ({ snapshot }) => {
+export const LiveAssistantBubble: React.FC<{
+  snapshot: LiveSnapshot | null
+  onAnswerQuestion?: (prompt: string, optionIndices?: number[]) => Promise<void>
+  onSendConfirmation?: (text: string) => Promise<void>
+}> = ({ snapshot, onAnswerQuestion, onSendConfirmation }) => {
   const hasContent = Boolean(snapshot?.text)
   const thinking = snapshot?.thinking ?? []
   const toolCalls = snapshot?.tool_calls ?? []
   const steps = snapshot?.steps ?? []
+  const questionBlock = snapshot?.question_block ?? null
+  const pendingConf = snapshot?.pending_confirmation ?? null
 
   return (
     <div className="py-4">
@@ -290,10 +483,49 @@ export const LiveAssistantBubble: React.FC<{ snapshot: LiveSnapshot | null }> = 
       <ActivityDisclosure thinking={thinking} toolCalls={toolCalls} isLive />
       {hasContent ? (
         <MarkdownRenderer content={snapshot!.text} />
-      ) : (
+      ) : !questionBlock && !pendingConf ? (
         <div className="inline-flex items-center gap-2 text-sm text-[var(--text-muted)]">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757]" />
           <span>Thinking...</span>
+        </div>
+      ) : null}
+
+      {questionBlock && (
+        <QuestionCard block={questionBlock} onSubmit={onAnswerQuestion} />
+      )}
+
+      {pendingConf && onSendConfirmation && (
+        <div className="my-3 rounded-2xl border border-amber-500/35 bg-[var(--bg-surface)] p-4 space-y-3 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>Confirmation required</span>
+          </div>
+          <pre className="p-2.5 rounded-xl bg-[var(--code-bg)] text-[#ecebe6] text-[11px] font-mono overflow-x-auto whitespace-pre-wrap">
+            {pendingConf}
+          </pre>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void onSendConfirmation('y\r')}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors"
+            >
+              Allow (Yes)
+            </button>
+            <button
+              type="button"
+              onClick={() => void onSendConfirmation('n\r')}
+              className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-600 dark:text-red-400 border border-red-500/30 text-xs font-medium transition-colors"
+            >
+              Deny (No)
+            </button>
+            <button
+              type="button"
+              onClick={() => void onSendConfirmation('\r')}
+              className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)] text-xs text-[var(--text-secondary)] transition-colors"
+            >
+              Press Enter
+            </button>
+          </div>
         </div>
       )}
     </div>
