@@ -476,3 +476,66 @@ def test_sqlite_fast_session_reader(tmp_path: Path):
     assert items[0].id == cid1
     assert items[0].title == "Main Chat"
     assert items[0].size == "2.0 KB"
+
+
+def test_fast_probe_and_hard_recovery_escalation(tmp_path: Path):
+    import asyncio
+    import os
+    import socket
+    from agy_web.core import status as st_mod
+
+    brain_dir = tmp_path / "brain"
+    daemon_dir = tmp_path / "daemon"
+    brain_dir.mkdir()
+    daemon_dir.mkdir()
+
+    # Missing cli-server.json -> unhealthy
+    ok, _ = st_mod.fast_probe_agy_server(str(brain_dir))
+    assert ok is False
+
+    # Bind an ephemeral local TCP port to simulate healthy agy server
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    try:
+        (daemon_dir / "cli-server.json").write_text(
+            json.dumps({"pid": os.getpid(), "port": port}),
+            encoding="utf-8",
+        )
+        ok, _ = st_mod.fast_probe_agy_server(str(brain_dir))
+        assert ok is True
+    finally:
+        srv.close()
+
+    # After closing port -> alive PID but unreachable port
+    ok, reason = st_mod.fast_probe_agy_server(str(brain_dir))
+    assert ok is False
+    assert "unreachable" in reason
+
+    # Escalation test: force_restart fails first -> cleans stale files -> runs server start
+    calls: list[list[str]] = []
+
+    async def fake_daemon_cmd(_bin, args, **_kwargs):
+        calls.append(args)
+        if args == ["server", "restart", "--force"]:
+            return 1, "shared server is unreachable"
+        return 0, "Shared server started."
+
+    async def fake_status(_bin, force_refresh=False):
+        return {"running": True, "exit_code": 0, "output": "Status: running"}
+
+    async def fake_wait(_brain_dir, timeout=10.0):
+        return len(calls) >= 2
+
+    with (
+        patch.object(st_mod, "run_agy_daemon_command", side_effect=fake_daemon_cmd),
+        patch.object(st_mod, "get_agy_server_status", side_effect=fake_status),
+        patch.object(st_mod, "_wait_for_server_ready", side_effect=fake_wait),
+        patch.object(st_mod, "_is_agy_process", return_value=False),  # never kill test runner PID
+    ):
+        res = asyncio.run(st_mod.manage_agy_server("force_restart", brain_dir=str(brain_dir)))
+
+    assert res["ok"] is True
+    assert calls == [["server", "restart", "--force"], ["server", "start"]]
+    assert not (daemon_dir / "cli-server.json").exists()

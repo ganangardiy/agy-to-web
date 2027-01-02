@@ -351,7 +351,7 @@ async def control_agy_server(action: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Invalid server action.")
     config: WebConfig = request.app.state.config
     ws_hub: ConnectionManager = request.app.state.ws_hub
-    result = await manage_agy_server(action, config.agy_bin)
+    result = await manage_agy_server(action, agy_bin=config.agy_bin, brain_dir=config.brain_dir)
     invalidate_sessions_cache()
     await ws_hub.broadcast({"type": "session.list_updated"})
     return result

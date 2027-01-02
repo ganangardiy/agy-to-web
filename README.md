@@ -97,6 +97,7 @@ WorkingDirectory=%h/agy-to-web
 ExecStart=%h/agy-to-web/.venv/bin/python -m agy_web run
 Restart=always
 RestartSec=5
+KillMode=process
 
 [Install]
 WantedBy=default.target
@@ -125,6 +126,7 @@ systemctl --user enable --now agy-to-web.service
 | `AGY_EXTRA_ARGS` | *(empty)* | Extra CLI flags passed to `agy` (e.g. `--mode=auto`) |
 | `AGY_BRAIN_DIR` | `~/.gemini/antigravity-cli/brain` | Antigravity transcript & artifacts directory |
 | `AGY_HISTORY_LIMIT` | `80` | Initial number of messages loaded per session |
+| `AGY_WATCHDOG_INTERVAL` | `30` | Background `agy server` auto-recovery check interval in seconds (`0` disables) |
 
 ---
 

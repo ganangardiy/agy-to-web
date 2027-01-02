@@ -13,7 +13,7 @@ import uvicorn
 
 from .auth import hash_passcode
 from .config import WebConfig, detect_agy_bin, project_root
-from .core.status import get_agy_server_status
+from .core.status import ensure_agy_server_running, get_agy_server_status
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -34,8 +34,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_health(_args: argparse.Namespace) -> int:
+def _cmd_health(args: argparse.Namespace) -> int:
     cfg = WebConfig.from_env()
+    if getattr(args, "recover", False):
+        ok, msg = asyncio.run(ensure_agy_server_running(cfg.agy_bin, cfg.brain_dir))
+        print(f"agy binary : {cfg.agy_bin}")
+        print(f"agy server : {'RUNNING' if ok else 'STOPPED'}")
+        if msg:
+            print(msg)
+        return 0 if ok else 1
+
     status = asyncio.run(get_agy_server_status(cfg.agy_bin))
     print(f"agy binary : {cfg.agy_bin}")
     print(f"agy server : {'RUNNING' if status['running'] else 'STOPPED'}")
@@ -100,7 +108,8 @@ def main() -> None:
     p_run.add_argument("--env-file", default=None, help="Path to .env file")
 
     sub.add_parser("setup", help="Interactive onboarding wizard")
-    sub.add_parser("health", help="Check agy server health")
+    p_health = sub.add_parser("health", help="Check agy server health")
+    p_health.add_argument("--recover", action="store_true", help="Automatically recover agy server if down")
 
     args = parser.parse_args()
     cmd = args.command or "run"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -16,6 +17,8 @@ from .api.routes import router as api_router
 from .api.ws import ConnectionManager
 from .config import WebConfig
 from .core.runner import SessionRunnerManager
+from .core.sessions import invalidate_sessions_cache
+from .core.status import ensure_agy_server_running, fast_probe_agy_server
 
 logger = logging.getLogger("agy-to-web")
 
@@ -25,12 +28,44 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
     ws_hub = ConnectionManager()
     runner_manager = SessionRunnerManager(config=cfg, emit=ws_hub.broadcast)
 
+    async def _agy_watchdog() -> None:
+        interval = max(10, cfg.watchdog_interval)
+        last_recovery_attempt = 0.0
+        # Brief initial delay so startup stays instant
+        await asyncio.sleep(3.0)
+        while True:
+            try:
+                ok, reason = fast_probe_agy_server(cfg.brain_dir)
+                if not ok:
+                    now = time.time()
+                    if (now - last_recovery_attempt) >= max(30.0, float(interval)):
+                        last_recovery_attempt = now
+                        logger.warning("Watchdog detected unhealthy agy server: %s", reason)
+                        recovered, _ = await ensure_agy_server_running(cfg.agy_bin, cfg.brain_dir)
+                        if recovered:
+                            invalidate_sessions_cache()
+                            await ws_hub.broadcast({"type": "session.list_updated"})
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Watchdog check error")
+            await asyncio.sleep(interval)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("agy-to-web started on http://%s:%d (auth=%s)", cfg.host, cfg.port, cfg.auth_enabled)
+        watchdog_task: Optional[asyncio.Task] = None
+        if cfg.watchdog_interval > 0:
+            watchdog_task = asyncio.create_task(_agy_watchdog())
         try:
             yield
         finally:
+            if watchdog_task is not None:
+                watchdog_task.cancel()
+                try:
+                    await watchdog_task
+                except asyncio.CancelledError:
+                    pass
             await runner_manager.shutdown_all()
 
     app = FastAPI(

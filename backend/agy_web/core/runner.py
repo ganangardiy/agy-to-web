@@ -20,6 +20,7 @@ from .ansi import clean_terminal_output
 from .cli_exec import build_agy_env
 from .history import read_transcript_entries, resolve_transcript_path, summarize_tool_call
 from .sessions import invalidate_sessions_cache
+from .status import ensure_agy_server_running
 
 logger = logging.getLogger("agy-to-web")
 
@@ -600,6 +601,20 @@ class SessionRunnerManager:
             )
             await self.emit({"type": "session.list_updated"})
 
+            ok_srv, srv_msg = await ensure_agy_server_running(self.config.agy_bin, self.config.brain_dir)
+            if not ok_srv:
+                await self.emit(
+                    {
+                        "type": "turn.error",
+                        "conversation_id": conversation_id,
+                        "message": f"agy server could not be started automatically.\n{srv_msg}",
+                    }
+                )
+                self._live_snapshots.pop(conversation_id, None)
+                self._tasks.pop(conversation_id, None)
+                await self.emit({"type": "session.list_updated"})
+                return
+
             async def _on_update(snapshot: dict[str, Any]) -> None:
                 self._live_snapshots[conversation_id] = snapshot
                 await self.emit(
@@ -662,6 +677,10 @@ class SessionRunnerManager:
         Launch a new session via `agy --server --prompt-interactive=<prompt>`,
         wait until its new conversation UUID is created, and continue streaming in background.
         """
+        ok_srv, srv_msg = await ensure_agy_server_running(self.config.agy_bin, self.config.brain_dir)
+        if not ok_srv:
+            raise RuntimeError(f"agy server could not be started automatically.\n{srv_msg}")
+
         temp_runner = AgyRunner(
             agy_bin=self.config.agy_bin,
             cwd=self.config.cwd,

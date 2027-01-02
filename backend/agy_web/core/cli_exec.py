@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 from typing import Optional
 
 from ..config import detect_agy_bin
@@ -85,3 +86,59 @@ async def run_agy_command(
         out_text = clean_terminal_output(out_text)
         err_text = clean_terminal_output(err_text)
     return proc.returncode or 0, out_text, err_text
+
+
+async def run_agy_daemon_command(
+    agy_bin: str,
+    args: list[str],
+    timeout: float = 45.0,
+) -> tuple[int, str]:
+    """
+    Execute daemon-spawning commands (`agy server start|restart|stop`) WITHOUT pipes.
+    Writing output to a temp file and waiting on the process avoids the classic Unix
+    pipe-inheritance hang where `communicate()` blocks forever because the spawned
+    background `agy server` daemon keeps stdout/stderr pipe FDs open.
+    """
+    binary = detect_agy_bin(agy_bin)
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(prefix="agy-srv-", suffix=".log", delete=False) as tf:
+            tmp_path = tf.name
+
+        with open(tmp_path, "wb") as out_f:
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                *args,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=out_f,
+                env=build_agy_env(),
+                start_new_session=True,
+            )
+            try:
+                rc = await asyncio.wait_for(proc.wait(), timeout=timeout)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
+                rc = 124
+
+        try:
+            with open(tmp_path, "r", encoding="utf-8", errors="replace") as rf:
+                text = clean_terminal_output(rf.read()).strip()
+        except OSError:
+            text = ""
+        if rc == 124 and not text:
+            text = f"Command timed out after {int(timeout)}s"
+        return rc, text
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
