@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -8,6 +8,10 @@ import {
   Circle,
   XCircle,
   MinusCircle,
+  FileSearch,
+  FileEdit,
+  Brain,
+  Wrench,
 } from 'lucide-react'
 import type { ChatMessage, LiveSnapshot, StepItem } from '../types'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -21,6 +25,48 @@ function formatTime(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+type ToolKind = 'explore' | 'edit' | 'run' | 'other'
+
+function classifyTool(name: string): ToolKind {
+  const n = name.toLowerCase()
+  if (
+    n === 'read_file' ||
+    n === 'view_file' ||
+    n === 'list_dir' ||
+    n === 'find_by_name' ||
+    n === 'grep_search' ||
+    n === 'search_web'
+  ) {
+    return 'explore'
+  }
+  if (n === 'edit_file' || n === 'write_file' || n === 'replace_file_content' || n === 'multi_replace_file_content') {
+    return 'edit'
+  }
+  if (n === 'run_command' || n === 'bash' || n === 'execute') {
+    return 'run'
+  }
+  return 'other'
+}
+
+function shortTarget(kind: ToolKind, summary: string): string {
+  const s = summary.trim()
+  if (!s) return ''
+  if (kind === 'explore' || kind === 'edit') {
+    if (s.includes('/') && !s.includes(' ')) {
+      const parts = s.split('/').filter(Boolean)
+      return parts[parts.length - 1] || s
+    }
+  }
+  return s.length > 72 ? `${s.slice(0, 69)}…` : s
+}
+
+function verbLabel(kind: ToolKind, live: boolean, fallbackName: string): string {
+  if (kind === 'explore') return live ? 'Exploring' : 'Explored'
+  if (kind === 'edit') return live ? 'Editing' : 'Edited'
+  if (kind === 'run') return live ? 'Running' : 'Ran'
+  return fallbackName
 }
 
 const StepsChecklist: React.FC<{ steps: StepItem[]; isLive?: boolean }> = ({ steps, isLive }) => {
@@ -101,49 +147,97 @@ const ActivityDisclosure: React.FC<{
   isLive?: boolean
 }> = ({ thinking, toolCalls, isLive }) => {
   const [open, setOpen] = useState(Boolean(isLive))
-  if (thinking.length === 0 && toolCalls.length === 0) return null
 
-  const labelParts: string[] = []
-  if (thinking.length > 0) labelParts.push('Thought process')
-  if (toolCalls.length > 0) {
-    labelParts.push(`${toolCalls.length} tool${toolCalls.length > 1 ? 's' : ''}`)
-  }
+  const headerLabel = useMemo(() => {
+    if (isLive && toolCalls.length > 0) {
+      const latest = toolCalls[toolCalls.length - 1]
+      const kind = classifyTool(latest.name)
+      const verb = verbLabel(kind, true, latest.name)
+      const target = shortTarget(kind, latest.summary)
+      return target ? `${verb} ${target}` : `${verb}...`
+    }
+
+    let explored = 0
+    let edited = 0
+    let ran = 0
+    let other = 0
+    for (const tc of toolCalls) {
+      const kind = classifyTool(tc.name)
+      if (kind === 'explore') explored++
+      else if (kind === 'edit') edited++
+      else if (kind === 'run') ran++
+      else other++
+    }
+
+    const parts: string[] = []
+    if (thinking.length > 0) parts.push(isLive ? 'Thinking' : 'Thought')
+    if (explored > 0) parts.push(`Explored ${explored} ${explored === 1 ? 'file' : 'files'}`)
+    if (edited > 0) parts.push(`Edited ${edited} ${edited === 1 ? 'file' : 'files'}`)
+    if (ran > 0) parts.push(`Ran ${ran} ${ran === 1 ? 'command' : 'commands'}`)
+    if (other > 0) parts.push(`${other} ${other === 1 ? 'action' : 'actions'}`)
+    return parts.join(' · ')
+  }, [thinking.length, toolCalls, isLive])
+
+  if (thinking.length === 0 && toolCalls.length === 0) return null
 
   return (
     <div className="mb-3">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition-colors py-0.5"
+        className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition-colors py-0.5 max-w-full"
       >
         {isLive ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757]" />
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757] shrink-0" />
         ) : open ? (
-          <ChevronDown className="w-3.5 h-3.5" />
+          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
         ) : (
-          <ChevronRight className="w-3.5 h-3.5" />
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
         )}
-        <span>{isLive ? `Working · ${labelParts.join(' · ')}` : labelParts.join(' · ')}</span>
+        <span className="truncate">{headerLabel}</span>
       </button>
 
       {open && (
         <div className="mt-2 ml-1 pl-3.5 border-l border-[var(--border-subtle)] space-y-2.5 text-xs text-[var(--text-secondary)]">
           {thinking.map((th, idx) => (
-            <p key={`th-${idx}`} className="whitespace-pre-wrap leading-relaxed">
-              {th}
-            </p>
+            <div key={`th-${idx}`} className="flex items-start gap-2">
+              <Brain className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--text-muted)]" />
+              <p className="whitespace-pre-wrap leading-relaxed">{th}</p>
+            </div>
           ))}
           {toolCalls.length > 0 && (
-            <div className="space-y-1">
-              {toolCalls.map((tc, idx) => (
-                <div key={`tc-${idx}`} className="flex items-start gap-2 font-mono text-[11px]">
-                  <Terminal className="w-3 h-3 mt-0.5 shrink-0 text-[var(--text-muted)]" />
-                  <span className="text-[var(--text-primary)] shrink-0">{tc.name}</span>
-                  {tc.summary && (
-                    <span className="text-[var(--text-muted)] truncate">{tc.summary}</span>
-                  )}
-                </div>
-              ))}
+            <div className="space-y-1.5">
+              {toolCalls.map((tc, idx) => {
+                const kind = classifyTool(tc.name)
+                const isCurrent = Boolean(isLive && idx === toolCalls.length - 1)
+                const verb = verbLabel(kind, isCurrent, tc.name)
+                const target = shortTarget(kind, tc.summary)
+                return (
+                  <div
+                    key={`tc-${idx}`}
+                    title={tc.summary || tc.name}
+                    className="flex items-start gap-2 text-[11.5px]"
+                  >
+                    {isCurrent ? (
+                      <Loader2 className="w-3.5 h-3.5 mt-0.5 shrink-0 animate-spin text-[#d97757]" />
+                    ) : kind === 'explore' ? (
+                      <FileSearch className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--text-muted)]" />
+                    ) : kind === 'edit' ? (
+                      <FileEdit className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#d97757]" />
+                    ) : kind === 'run' ? (
+                      <Terminal className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--text-muted)]" />
+                    ) : (
+                      <Wrench className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--text-muted)]" />
+                    )}
+                    <span className="font-medium text-[var(--text-primary)] shrink-0">{verb}</span>
+                    {target && (
+                      <span className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                        {target}
+                      </span>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>
