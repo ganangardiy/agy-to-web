@@ -9,6 +9,8 @@ import {
   Loader2,
   AlertCircle,
   Plus,
+  Download,
+  X,
 } from 'lucide-react'
 import { api, buildWsUrl } from './api/client'
 import type {
@@ -18,6 +20,7 @@ import type {
   LiveSnapshot,
   ModelInfo,
   SessionInfo,
+  UpdateStatus,
   WsEvent,
 } from './types'
 import { LoginScreen } from './components/LoginScreen'
@@ -66,6 +69,13 @@ export default function App() {
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([])
   const [artifactsOpen, setArtifactsOpen] = useState(false)
   const [statusOpen, setStatusOpen] = useState(false)
+
+  const [updateInfo, setUpdateInfo] = useState<UpdateStatus | null>(null)
+  const [dismissedUpdateCommit, setDismissedUpdateCommit] = useState<string>(
+    () => sessionStorage.getItem('agy_web_dismissed_update') || '',
+  )
+  const [updatingFromPopup, setUpdatingFromPopup] = useState(false)
+  const [updatePopupError, setUpdatePopupError] = useState('')
 
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
@@ -184,14 +194,32 @@ export default function App() {
     }
   }, [])
 
-  // Initial load once authenticated (defer models fetch slightly so initial paint is instant)
+  // Initial load once authenticated (defer models & update check so initial paint is instant)
   useEffect(() => {
     if (!auth?.authenticated) return
     void fetchSessions()
-    const timer = window.setTimeout(() => {
+    const modelTimer = window.setTimeout(() => {
       void fetchModels(false)
     }, 1200)
-    return () => clearTimeout(timer)
+    const checkForUpdates = () => {
+      void api
+        .getUpdateStatus(true)
+        .then((res) => {
+          if (res.is_git_repo && res.update_available) {
+            setUpdateInfo(res)
+          } else {
+            setUpdateInfo(null)
+          }
+        })
+        .catch(() => {})
+    }
+    const updateTimer = window.setTimeout(checkForUpdates, 2500)
+    const updateInterval = window.setInterval(checkForUpdates, 30 * 60 * 1000)
+    return () => {
+      clearTimeout(modelTimer)
+      clearTimeout(updateTimer)
+      clearInterval(updateInterval)
+    }
   }, [auth?.authenticated, fetchSessions, fetchModels])
 
   useEffect(() => {
@@ -478,6 +506,47 @@ export default function App() {
       }
     } catch (err) {
       setTurnError(err instanceof Error ? err.message : 'Failed to delete session')
+    }
+  }
+
+  const handleDismissUpdate = () => {
+    if (updateInfo?.latest_commit) {
+      sessionStorage.setItem('agy_web_dismissed_update', updateInfo.latest_commit)
+      setDismissedUpdateCommit(updateInfo.latest_commit)
+    }
+    setUpdatePopupError('')
+  }
+
+  const handlePopupUpdate = async () => {
+    setUpdatingFromPopup(true)
+    setUpdatePopupError('')
+    try {
+      const res = await api.applyUpdate()
+      if (!res.ok) {
+        setUpdatePopupError(res.message || 'Update failed')
+        setUpdatingFromPopup(false)
+        return
+      }
+      if (res.restarting) {
+        await new Promise((r) => setTimeout(r, 2500))
+        for (let i = 0; i < 30; i++) {
+          try {
+            const r = await fetch('/api/auth/me', { credentials: 'include' })
+            if (r.ok) {
+              window.location.reload()
+              return
+            }
+          } catch {
+            // waiting for service restart
+          }
+          await new Promise((r) => setTimeout(r, 1000))
+        }
+      }
+      setUpdatingFromPopup(false)
+      setUpdateInfo(null)
+    } catch (err) {
+      setUpdatePopupError(err instanceof Error ? err.message : 'Update failed')
+      setUpdatingFromPopup(false)
     }
   }
 
@@ -792,6 +861,81 @@ export default function App() {
       />
 
       <StatusDrawer open={statusOpen} onClose={() => setStatusOpen(false)} />
+
+      {/* Floating Update Available Pop-up */}
+      {updateInfo?.update_available &&
+        updateInfo.latest_commit !== dismissedUpdateCommit && (
+          <div className="fixed bottom-5 right-5 z-50 w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-[#d97757]/15 text-[#d97757] flex items-center justify-center shrink-0">
+                  <Download className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    Update available
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                    {updateInfo.current_commit} → {updateInfo.latest_commit} ({updateInfo.behind} new)
+                  </div>
+                </div>
+              </div>
+              {!updatingFromPopup && (
+                <button
+                  type="button"
+                  onClick={handleDismissUpdate}
+                  title="Dismiss"
+                  className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {updateInfo.commits[0] && (
+              <p className="mt-2.5 text-[11px] font-mono text-[var(--text-secondary)] truncate">
+                {updateInfo.commits[0]}
+              </p>
+            )}
+
+            {updateInfo.dirty && (
+              <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">
+                Uncommitted local changes detected.
+              </p>
+            )}
+
+            {updatePopupError && (
+              <p className="mt-2 text-[11px] text-red-500 break-words">{updatePopupError}</p>
+            )}
+
+            <div className="mt-3 flex items-center justify-end gap-2">
+              {!updatingFromPopup && (
+                <button
+                  type="button"
+                  onClick={handleDismissUpdate}
+                  className="px-2.5 py-1.5 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+                >
+                  Later
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={updatingFromPopup || updateInfo.dirty}
+                onClick={() => void handlePopupUpdate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#d97757] hover:bg-[#c76444] disabled:opacity-50 text-white transition-colors"
+              >
+                {updatingFromPopup ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Updating...</span>
+                  </>
+                ) : (
+                  <span>Update &amp; Restart</span>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
     </div>
   )
 }
