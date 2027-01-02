@@ -21,6 +21,7 @@ import type {
   ModelInfo,
   SessionInfo,
   UpdateStatus,
+  Workspace,
   WsEvent,
 } from './types'
 import { LoginScreen } from './components/LoginScreen'
@@ -44,6 +45,11 @@ export default function App() {
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(false)
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([])
+  const [assignments, setAssignments] = useState<Record<string, string>>({})
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
+    () => localStorage.getItem('agy_web_workspace') || null,
+  )
 
   const [activeId, setActiveId] = useState<string | null>(getInitialConvFromHash)
   const [isNewChat, setIsNewChat] = useState<boolean>(() => !getInitialConvFromHash())
@@ -130,6 +136,16 @@ export default function App() {
     void loadAuth()
   }, [loadAuth])
 
+  const fetchWorkspaces = useCallback(async () => {
+    try {
+      const data = await api.listWorkspaces()
+      setWorkspaces(data.workspaces)
+      setAssignments(data.assignments)
+    } catch {
+      // ignore
+    }
+  }, [])
+
   const fetchSessions = useCallback(async () => {
     setSessionsLoading(true)
     try {
@@ -198,6 +214,7 @@ export default function App() {
   useEffect(() => {
     if (!auth?.authenticated) return
     void fetchSessions()
+    void fetchWorkspaces()
     const modelTimer = window.setTimeout(() => {
       void fetchModels(false)
     }, 1200)
@@ -220,7 +237,7 @@ export default function App() {
       clearTimeout(updateTimer)
       clearInterval(updateInterval)
     }
-  }, [auth?.authenticated, fetchSessions, fetchModels])
+  }, [auth?.authenticated, fetchSessions, fetchWorkspaces, fetchModels])
 
   useEffect(() => {
     if (selectedModel) {
@@ -283,6 +300,8 @@ export default function App() {
           setRunningMap(map)
         } else if (event.type === 'session.list_updated') {
           scheduleSessionsRefresh()
+        } else if (event.type === 'workspaces.updated') {
+          void fetchWorkspaces()
         } else if (event.type === 'turn.started') {
           const cid = event.conversation_id
           setRunningMap((prev) => ({ ...prev, [cid]: true }))
@@ -366,7 +385,7 @@ export default function App() {
       if (sessionRefreshTimer !== null) clearTimeout(sessionRefreshTimer)
       ws?.close()
     }
-  }, [auth?.authenticated, fetchSessions, fetchMessages, fetchArtifacts])
+  }, [auth?.authenticated, fetchSessions, fetchWorkspaces, fetchMessages, fetchArtifacts])
 
   // Auto-scroll chat to bottom when near bottom
   const activeSnapshot = activeId ? liveSnapshots[activeId] ?? null : null
@@ -392,6 +411,57 @@ export default function App() {
     setTurnError('')
   }
 
+  const handleSelectWorkspace = (wsId: string | null) => {
+    setSelectedWorkspaceId(wsId)
+    if (wsId) {
+      localStorage.setItem('agy_web_workspace', wsId)
+      const ws = workspaces.find((w) => w.id === wsId)
+      if (ws?.cwd) setNewChatCwd(ws.cwd)
+    } else {
+      localStorage.removeItem('agy_web_workspace')
+      if (auth?.default_cwd) setNewChatCwd(auth.default_cwd)
+    }
+  }
+
+  const handleCreateWorkspace = async (name: string, cwd: string) => {
+    const res = await api.createWorkspace(name, cwd)
+    setWorkspaces((prev) => [...prev, res.workspace])
+    handleSelectWorkspace(res.workspace.id)
+  }
+
+  const handleUpdateWorkspace = async (id: string, name: string, cwd: string) => {
+    const res = await api.updateWorkspace(id, { name, cwd })
+    setWorkspaces((prev) => prev.map((w) => (w.id === id ? res.workspace : w)))
+  }
+
+  const handleDeleteWorkspace = async (id: string) => {
+    await api.deleteWorkspace(id)
+    setWorkspaces((prev) => prev.filter((w) => w.id !== id))
+    setAssignments((prev) => {
+      const next: Record<string, string> = {}
+      for (const [cid, wid] of Object.entries(prev)) {
+        if (wid !== id) next[cid] = wid
+      }
+      return next
+    })
+    if (selectedWorkspaceId === id) {
+      handleSelectWorkspace(null)
+    }
+  }
+
+  const handleAssignWorkspace = async (conversationId: string, workspaceId: string | null) => {
+    await api.assignSessionWorkspace(conversationId, workspaceId)
+    setAssignments((prev) => {
+      const next = { ...prev }
+      if (workspaceId) {
+        next[conversationId] = workspaceId
+      } else {
+        delete next[conversationId]
+      }
+      return next
+    })
+  }
+
   const handleNewChat = () => {
     setIsNewChat(true)
     setActiveId(null)
@@ -400,6 +470,12 @@ export default function App() {
     setArtifacts([])
     setTurnError('')
     setDraft(localStorage.getItem(draftKey(null)) || '')
+    const ws = selectedWorkspaceId ? workspaces.find((w) => w.id === selectedWorkspaceId) : null
+    if (ws?.cwd) {
+      setNewChatCwd(ws.cwd)
+    } else if (auth?.default_cwd) {
+      setNewChatCwd(auth.default_cwd)
+    }
     window.history.replaceState(null, '', '#')
   }
 
@@ -433,7 +509,12 @@ export default function App() {
 
     try {
       if (isNewChat || !activeId) {
-        const res = await api.createSession(text, newChatCwd, selectedModel || undefined)
+        const res = await api.createSession(
+          text,
+          newChatCwd,
+          selectedModel || undefined,
+          selectedWorkspaceId || undefined,
+        )
         setDraft('')
         localStorage.removeItem(draftKey(null))
         setIsNewChat(false)
@@ -589,12 +670,20 @@ export default function App() {
       <div className={`hidden md:block shrink-0 transition-all duration-200 ${desktopSidebarOpen ? 'w-[264px]' : 'w-0 overflow-hidden'}`}>
         <Sidebar
           sessions={sessions}
+          workspaces={workspaces}
+          assignments={assignments}
+          selectedWorkspaceId={selectedWorkspaceId}
           activeId={activeId}
           isNewChat={isNewChat}
           loading={sessionsLoading}
           wsConnected={wsConnected}
           darkMode={darkMode}
           authEnabled={auth.auth_enabled}
+          onSelectWorkspace={handleSelectWorkspace}
+          onCreateWorkspace={handleCreateWorkspace}
+          onUpdateWorkspace={handleUpdateWorkspace}
+          onDeleteWorkspace={handleDeleteWorkspace}
+          onAssignWorkspace={handleAssignWorkspace}
           onSelectSession={handleSelectSession}
           onDeleteSession={handleDeleteSession}
           onNewChat={handleNewChat}
@@ -616,12 +705,20 @@ export default function App() {
           <div className="h-full" onClick={(e) => e.stopPropagation()}>
             <Sidebar
               sessions={sessions}
+              workspaces={workspaces}
+              assignments={assignments}
+              selectedWorkspaceId={selectedWorkspaceId}
               activeId={activeId}
               isNewChat={isNewChat}
               loading={sessionsLoading}
               wsConnected={wsConnected}
               darkMode={darkMode}
               authEnabled={auth.auth_enabled}
+              onSelectWorkspace={handleSelectWorkspace}
+              onCreateWorkspace={handleCreateWorkspace}
+              onUpdateWorkspace={handleUpdateWorkspace}
+              onDeleteWorkspace={handleDeleteWorkspace}
+              onAssignWorkspace={handleAssignWorkspace}
               onSelectSession={handleSelectSession}
               onDeleteSession={handleDeleteSession}
               onNewChat={handleNewChat}

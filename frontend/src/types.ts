@@ -109,10 +109,23 @@ export interface UpdateStatus {
   auto_update_interval?: number
 }
 
+export interface Workspace {
+  id: string
+  name: string
+  cwd: string
+  created_at: number
+}
+
+export interface WorkspacesResponse {
+  workspaces: Workspace[]
+  assignments: Record<string, string>
+}
+
 export type WsEvent =
   | { type: 'connected'; running_ids: string[] }
   | { type: 'pong' }
   | { type: 'session.list_updated' }
+  | { type: 'workspaces.updated' }
   | { type: 'turn.started'; conversation_id: string; prompt: string }
   | { type: 'turn.update'; conversation_id: string; snapshot: LiveSnapshot }
   | { type: 'turn.completed'; conversation_id: string; snapshot: LiveSnapshot; cancelled: boolean }

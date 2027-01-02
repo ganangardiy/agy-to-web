@@ -578,3 +578,50 @@ def test_update_endpoints_and_dirty_guard(tmp_path: Path):
         assert r.status_code == 200
         assert r.json()["updated"] is True
         mock_upd.assert_awaited_once()
+
+
+def test_workspaces_crud_and_assignment(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("WORKSPACES_FILE", str(tmp_path / "workspaces.json"))
+    cfg = WebConfig(
+        host="127.0.0.1",
+        port=8797,
+        brain_dir=str(tmp_path),
+        static_dir=str(tmp_path / "no-static"),
+        setup_required=False,
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # Empty initially
+    r = client.get("/api/workspaces")
+    assert r.status_code == 200
+    assert r.json() == {"workspaces": [], "assignments": {}}
+
+    # Create workspace
+    r = client.post("/api/workspaces", json={"name": "Homelab", "cwd": "~/homelab"})
+    assert r.status_code == 200
+    ws = r.json()["workspace"]
+    ws_id = ws["id"]
+    assert ws["name"] == "Homelab"
+    assert ws["cwd"] == "~/homelab"
+
+    # Rename workspace
+    r = client.patch(f"/api/workspaces/{ws_id}", json={"name": "Servers"})
+    assert r.status_code == 200
+    assert r.json()["workspace"]["name"] == "Servers"
+
+    # Assign session to workspace
+    cid = "22222222-2222-2222-2222-222222222222"
+    r = client.put(f"/api/sessions/{cid}/workspace", json={"workspace_id": ws_id})
+    assert r.status_code == 200
+    assert r.json()["workspace_id"] == ws_id
+
+    data = client.get("/api/workspaces").json()
+    assert data["assignments"][cid] == ws_id
+
+    # Delete workspace clears assignment without error
+    r = client.delete(f"/api/workspaces/{ws_id}")
+    assert r.status_code == 200
+    data2 = client.get("/api/workspaces").json()
+    assert data2["workspaces"] == []
+    assert cid not in data2["assignments"]

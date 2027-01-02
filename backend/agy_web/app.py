@@ -20,6 +20,7 @@ from .core.runner import SessionRunnerManager
 from .core.sessions import invalidate_sessions_cache
 from .core.status import ensure_agy_server_running, fast_probe_agy_server
 from .core.updater import get_update_status, perform_update
+from .core.workspaces import WorkspaceStore
 
 logger = logging.getLogger("agy-to-web")
 
@@ -28,6 +29,7 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
     cfg = config or WebConfig.from_env()
     ws_hub = ConnectionManager()
     runner_manager = SessionRunnerManager(config=cfg, emit=ws_hub.broadcast)
+    workspace_store = WorkspaceStore()
 
     async def _agy_watchdog() -> None:
         interval = max(10, cfg.watchdog_interval)
@@ -105,6 +107,7 @@ def create_app(config: Optional[WebConfig] = None) -> FastAPI:
     app.state.config = cfg
     app.state.ws_hub = ws_hub
     app.state.runner_manager = runner_manager
+    app.state.workspace_store = workspace_store
     app.state.started_at = time.time()
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)

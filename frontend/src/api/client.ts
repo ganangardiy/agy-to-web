@@ -8,6 +8,8 @@ import type {
   StatusResponse,
   UpdateStatus,
   UsageResponse,
+  Workspace,
+  WorkspacesResponse,
 } from '../types'
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -62,13 +64,14 @@ export const api = {
   listSessions: () =>
     apiFetch<{ sessions: SessionInfo[]; running_ids: string[] }>('/api/sessions'),
 
-  createSession: (prompt: string, cwd?: string, model?: string) =>
+  createSession: (prompt: string, cwd?: string, model?: string, workspaceId?: string) =>
     apiFetch<{ conversation_id: string; status: string }>('/api/sessions', {
       method: 'POST',
       body: JSON.stringify({
         prompt,
         cwd: cwd?.trim() || undefined,
         model: model?.trim() || undefined,
+        workspace_id: workspaceId || undefined,
       }),
     }),
 
@@ -105,6 +108,30 @@ export const api = {
     apiFetch<{ ok: boolean; conversation_id: string }>(
       `/api/sessions/${encodeURIComponent(conversationId)}`,
       { method: 'DELETE' },
+    ),
+
+  listWorkspaces: () => apiFetch<WorkspacesResponse>('/api/workspaces'),
+  createWorkspace: (name: string, cwd = '') =>
+    apiFetch<{ workspace: Workspace }>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify({ name, cwd }),
+    }),
+  updateWorkspace: (workspaceId: string, payload: { name?: string; cwd?: string }) =>
+    apiFetch<{ workspace: Workspace }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteWorkspace: (workspaceId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'DELETE',
+    }),
+  assignSessionWorkspace: (conversationId: string, workspaceId: string | null) =>
+    apiFetch<{ conversation_id: string; workspace_id: string | null }>(
+      `/api/sessions/${encodeURIComponent(conversationId)}/workspace`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ workspace_id: workspaceId }),
+      },
     ),
 
   listArtifacts: (conversationId: string) =>

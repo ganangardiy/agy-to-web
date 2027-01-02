@@ -35,6 +35,7 @@ from ..core.runner import SessionRunnerManager
 from ..core.sessions import delete_conversation, invalidate_sessions_cache, is_valid_conversation_id, list_conversations
 from ..core.status import format_uptime, get_agy_server_status, get_agy_usage, list_agy_models, manage_agy_server
 from ..core.updater import get_update_status, perform_update
+from ..core.workspaces import WorkspaceStore
 from .ws import ConnectionManager
 
 router = APIRouter()
@@ -54,6 +55,21 @@ class CreateSessionRequest(BaseModel):
     prompt: str = Field(min_length=1)
     cwd: Optional[str] = None
     model: Optional[str] = None
+    workspace_id: Optional[str] = None
+
+
+class CreateWorkspaceRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    cwd: str = Field(default="")
+
+
+class UpdateWorkspaceRequest(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=60)
+    cwd: Optional[str] = None
+
+
+class AssignWorkspaceRequest(BaseModel):
+    workspace_id: Optional[str] = None
 
 
 class SetupCompleteRequest(BaseModel):
@@ -209,6 +225,8 @@ async def get_sessions(request: Request, refresh: bool = Query(default=False)) -
 @router.post("/api/sessions", dependencies=[Depends(require_auth)])
 async def create_session(body: CreateSessionRequest, request: Request) -> dict[str, Any]:
     manager: SessionRunnerManager = request.app.state.runner_manager
+    store: WorkspaceStore = request.app.state.workspace_store
+    ws_hub: ConnectionManager = request.app.state.ws_hub
     prompt = body.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt tidak boleh kosong.")
@@ -216,6 +234,12 @@ async def create_session(body: CreateSessionRequest, request: Request) -> dict[s
         conv_id = await manager.create_session(prompt=prompt, cwd_override=body.cwd, model=body.model)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if body.workspace_id:
+        try:
+            store.assign(conv_id, body.workspace_id)
+            await ws_hub.broadcast({"type": "workspaces.updated"})
+        except KeyError:
+            pass
     return {"conversation_id": conv_id, "status": "started"}
 
 
@@ -291,8 +315,76 @@ async def delete_session_endpoint(conversation_id: str, request: Request) -> dic
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    store: WorkspaceStore = request.app.state.workspace_store
+    store.remove_session(conversation_id)
     await ws_hub.broadcast({"type": "session.list_updated"})
+    await ws_hub.broadcast({"type": "workspaces.updated"})
     return {"ok": True, "conversation_id": conversation_id, "output": output}
+
+
+@router.get("/api/workspaces", dependencies=[Depends(require_auth)])
+async def get_workspaces(request: Request) -> dict[str, Any]:
+    store: WorkspaceStore = request.app.state.workspace_store
+    return store.get_all()
+
+
+@router.post("/api/workspaces", dependencies=[Depends(require_auth)])
+async def create_workspace(body: CreateWorkspaceRequest, request: Request) -> dict[str, Any]:
+    store: WorkspaceStore = request.app.state.workspace_store
+    ws_hub: ConnectionManager = request.app.state.ws_hub
+    try:
+        ws = store.create(body.name, body.cwd)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await ws_hub.broadcast({"type": "workspaces.updated"})
+    return {"workspace": ws}
+
+
+@router.patch("/api/workspaces/{workspace_id}", dependencies=[Depends(require_auth)])
+async def update_workspace(
+    workspace_id: str,
+    body: UpdateWorkspaceRequest,
+    request: Request,
+) -> dict[str, Any]:
+    store: WorkspaceStore = request.app.state.workspace_store
+    ws_hub: ConnectionManager = request.app.state.ws_hub
+    try:
+        ws = store.update(workspace_id, name=body.name, cwd=body.cwd)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    await ws_hub.broadcast({"type": "workspaces.updated"})
+    return {"workspace": ws}
+
+
+@router.delete("/api/workspaces/{workspace_id}", dependencies=[Depends(require_auth)])
+async def delete_workspace(workspace_id: str, request: Request) -> dict[str, Any]:
+    store: WorkspaceStore = request.app.state.workspace_store
+    ws_hub: ConnectionManager = request.app.state.ws_hub
+    deleted = store.delete(workspace_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    await ws_hub.broadcast({"type": "workspaces.updated"})
+    return {"ok": True}
+
+
+@router.put("/api/sessions/{conversation_id}/workspace", dependencies=[Depends(require_auth)])
+async def assign_session_workspace(
+    conversation_id: str,
+    body: AssignWorkspaceRequest,
+    request: Request,
+) -> dict[str, Any]:
+    if not is_valid_conversation_id(conversation_id):
+        raise HTTPException(status_code=400, detail="Invalid conversation ID.")
+    store: WorkspaceStore = request.app.state.workspace_store
+    ws_hub: ConnectionManager = request.app.state.ws_hub
+    try:
+        res = store.assign(conversation_id, body.workspace_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await ws_hub.broadcast({"type": "workspaces.updated"})
+    return res
 
 
 @router.get("/api/sessions/{conversation_id}/artifacts", dependencies=[Depends(require_auth)])
